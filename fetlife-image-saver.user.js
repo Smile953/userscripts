@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         FetLife Image Saver
+// @name         zz. FetLife Image Saver
 // @namespace    http://tampermonkey.net/
-// @version      1.9
+// @version      2.0
 // @description  Save button on each FetLife image (top right, below the 1/2 counter).
 // @author       Community
 // @match        https://fetlife.com/*
@@ -139,5 +139,5 @@
     new MutationObserver(() => { clearTimeout(scan.t); scan.t = setTimeout(scan, 200); })
         .observe(document.documentElement, { childList: true, subtree: true });
     setInterval(scan, 2000);
-    console.log('[FLSaver] Loaded v1.9');
+    console.log('[FLSaver] Loaded v2.0');
 })();

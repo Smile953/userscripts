@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         X Video Downloader
+// @name         zz. X Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.5
+// @version      1.6
 // @description  Adds a download button on X videos and images and saves the highest-quality file (page hook + API fallback; images as orig).
 // @author       Community
 // @match        https://x.com/*
@@ -25,7 +25,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.5';
+    const VERSION = '1.6';
     const byMedia = new Map(); // mediaId -> mp4 url
     const byTweet = new Map(); // tweetId -> mp4 url
     const BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
