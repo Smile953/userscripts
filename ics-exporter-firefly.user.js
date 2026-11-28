@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         0. ICS Exporter (Firefly)
 // @namespace    violentmonkey
-// @version      1.2
+// @version      1.3
 // @description  ICS naar CSV, met upload naar Firefly III Data Importer
 // @author       Smile953 (fork of ICS Exporter v0.12 by IeuanK / Oon)
 // @license      GPL-3.0
 // @match        https://icscards.nl/*
 // @match        https://www.icscards.nl/*
+// @match        https://*.icscards.nl/*
 // @updateURL    https://raw.githubusercontent.com/Smile953/userscripts/main/ics-exporter-firefly.user.js
 // @downloadURL  https://raw.githubusercontent.com/Smile953/userscripts/main/ics-exporter-firefly.user.js
 // @run-at       document-idle
@@ -33,7 +34,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2';
+  const VERSION = '1.3';
   const DEFAULT_HOST = 'https://f3-di-csv.inc-gamers.com';
   const STORE_HOST = 'fireflyHost';
   const STORE_SECRET = 'autouploadSecret';
