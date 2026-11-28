@@ -23,7 +23,7 @@ This copy updates from this repository (no foreign `@updateURL`), and it does no
 
 That button builds the CSV with reserved transactions always skipped (`typeOfTransaction` `A` and `batchSequenceNr` `-1`) and POSTs it to the Firefly III Data Importer `/autoupload` endpoint. Settings live only in Tampermonkey storage, via these menu commands:
 
-- **Firefly host** — default `https://f3-di-abn.inc-gamers.com`
+- **Firefly host** — default `https://f3-di-csv.inc-gamers.com`
 - **Autoupload secret** — prompted and stored locally; it is not in the script
 - **Import config JSON** — paste your Data Importer config (version 3). The button asks for it if it is missing.
 
