@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         1. ICS Exporter (Firefly)
 // @namespace    violentmonkey
-// @version      1.4
+// @version      1.5
 // @description  ICS naar CSV, met upload naar Firefly III Data Importer
 // @author       Smile953 (fork of ICS Exporter v0.12 by IeuanK / Oon)
 // @license      GPL-3.0
@@ -10,13 +10,14 @@
 // @match        https://*.icscards.nl/*
 // @updateURL    https://raw.githubusercontent.com/Smile953/userscripts/main/ics-exporter-firefly.user.js
 // @downloadURL  https://raw.githubusercontent.com/Smile953/userscripts/main/ics-exporter-firefly.user.js
-// @run-at       document-idle
+// @run-at       document-start
 // @connect      f3-di-csv.inc-gamers.com
 // @connect      f3-di-abn.inc-gamers.com
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // ==/UserScript==
 
 /*
@@ -34,13 +35,15 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.4';
+  const VERSION = '1.5';
   const DEFAULT_HOST = 'https://f3-di-csv.inc-gamers.com';
   const STORE_HOST = 'fireflyHost';
   const STORE_SECRET = 'autouploadSecret';
   const STORE_CONFIG = 'importConfigJson';
+  const STORE_ACCOUNT = 'ics_account_number';
+  const CUSTOM_FROM_DEFAULT = '2025-04-01';
 
-  let cardNumber = 0;
+  let cardNumber = '';
   let cardNumberInterval = null;
   let lastPeriod = null;
   let firstPeriod = null;
@@ -58,7 +61,7 @@
     <div class="ics-content">
       <select id="jaren">
         <option value="all">Alle</option>
-        <option value="custom">Aangepast</option>
+        <option value="custom">Eigen periode</option>
       </select>
       <ul class="overzichten"></ul>
       <div class="custom-range" style="display: none;">
@@ -465,23 +468,138 @@
     anchor.setAttribute('target', '_blank');
   }
 
-  function icsGet(path, params) {
-    const token = getCookie('XSRF-TOKEN') || '';
-    const url = new URL(path, window.location.origin);
-    Object.keys(params).forEach(key => {
-      const value = params[key];
-      if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
+  function snippetText(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  }
+
+  function httpError(label, path, status, bodyText) {
+    let msg = (label ? label + ': ' : '') + 'HTTP ' + status + ' op ' + path;
+    const snip = snippetText(bodyText);
+    if (snip) msg += ' — ' + snip;
+    const err = new Error(msg);
+    err.icsPath = path;
+    err.icsStatus = status;
+    err.icsLabel = label || '';
+    return err;
+  }
+
+  function formatCaught(label, err, fallbackPath) {
+    const raw = err && err.message ? err.message : 'onbekende fout';
+    if (/HTTP \d+ op /.test(raw)) {
+      return (label && raw.indexOf(label + ':') !== 0) ? (label + ': ' + raw) : raw;
+    }
+    const path = (err && err.icsPath) || fallbackPath || '';
+    const withPath = path && raw.indexOf(path) === -1 ? raw + ' op ' + path : raw;
+    return (label && withPath.indexOf(label + ':') !== 0) ? (label + ': ' + withPath) : withPath;
+  }
+
+  function reportError(label, err, fallbackPath) {
+    const msg = formatCaught(label, err, fallbackPath);
+    log(msg);
+    showResult(msg, 'error');
+    return msg;
+  }
+
+  function isValidAccountNumber(n) {
+    return String(n == null ? '' : n).replace(/\D/g, '').length >= 6;
+  }
+
+  function digitsOf(n) {
+    return String(n == null ? '' : n).replace(/\D/g, '');
+  }
+
+  function todayISO() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  function ensureEigenPeriodeOption() {
+    const select = qs('#jaren');
+    if (!select) return;
+    let opt = select.querySelector('option[value="custom"]');
+    if (!opt) {
+      opt = document.createElement('option');
+      opt.value = 'custom';
+      select.appendChild(opt);
+    }
+    opt.textContent = 'Eigen periode';
+  }
+
+  function prefillCustomRange(force) {
+    const start = qs('#start-date');
+    const end = qs('#end-date');
+    if (start && (force || !start.value)) start.value = CUSTOM_FROM_DEFAULT;
+    if (end && (force || !end.value)) end.value = todayISO();
+  }
+
+  function showEigenPeriode(preselect) {
+    ensureEigenPeriodeOption();
+    prefillCustomRange(true);
+    if (preselect) {
+      const select = qs('#jaren');
+      if (select) select.value = 'custom';
+      filterPeriodList();
+    }
+  }
+
+  function setAccountNumber(nr, source) {
+    const digits = digitsOf(nr);
+    if (digits.length < 6) return false;
+    if (String(cardNumber) === digits) return true;
+    cardNumber = digits;
+    log('Account number from ' + source);
+    const el = qs('span.card-no');
+    if (el) el.textContent = digits;
+    return true;
+  }
+
+  function icsOrigins() {
+    const list = [window.location.origin, 'https://www.icscards.nl', 'https://icscards.nl'];
+    const seen = {};
+    const out = [];
+    list.forEach(function (o) {
+      const key = String(o || '').replace(/\/$/, '');
+      if (!key || seen[key]) return;
+      seen[key] = true;
+      out.push(key);
     });
+    return out;
+  }
+
+  function icsGet(path, params, origin) {
+    const token = getCookie('XSRF-TOKEN') || '';
+    const base = origin || window.location.origin;
+    const url = new URL(path, base);
+    Object.keys(params || {}).forEach(key => {
+      const value = params[key];
+      if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
+    });
+    const cross = base.replace(/\/$/, '') !== window.location.origin;
     return fetch(url.toString(), {
       method: 'GET',
-      credentials: 'same-origin',
+      credentials: cross ? 'include' : 'same-origin',
       headers: {
         'Accept': 'application/json',
         'X-XSRF-TOKEN': token
       }
     }).then(res => {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.json();
+      return res.text().then(function (text) {
+        if (!res.ok) throw httpError('', path, res.status, text);
+        if (!text) return null;
+        try {
+          return JSON.parse(text);
+        } catch (e) {
+          throw httpError('', path, res.status, 'geen JSON: ' + text);
+        }
+      });
+    }).catch(err => {
+      if (err && err.icsPath) throw err;
+      const e = new Error('Netwerkfout op ' + path);
+      e.icsPath = path;
+      throw e;
     });
   }
 
@@ -505,6 +623,11 @@
   }
 
   function getCustomRangeItems(startDate, endDate) {
+    if (!isValidAccountNumber(cardNumber)) {
+      const err = new Error('geen geldig rekeningnummer (minstens 6 cijfers)');
+      err.icsPath = '/sec/nl/sec/transactions/search';
+      return Promise.reject(err);
+    }
     return icsGet('/sec/nl/sec/transactions/search', {
       accountNumber: cardNumber,
       fromDate: startDate,
@@ -678,9 +801,24 @@
       if (String(next)) GM_setValue(STORE_SECRET, String(next));
     });
     GM_registerMenuCommand('ICS rekeningnummer', function () {
-      const next = window.prompt('ICS rekeningnummer (leeg = automatisch)', GM_getValue('ics_account_number', '') || '');
+      const next = window.prompt('ICS rekeningnummer (leeg = automatisch)', GM_getValue(STORE_ACCOUNT, '') || '');
       if (next === null) return;
-      GM_setValue('ics_account_number', String(next).replace(/\D/g, ''));
+      const digits = digitsOf(next);
+      if (!digits) {
+        GM_setValue(STORE_ACCOUNT, '');
+        log('Cleared stored account number');
+        return;
+      }
+      if (digits.length < 6) {
+        alert('Dat lijkt op de laatste cijfers van de kaart, niet het ICS-rekeningnummer (minstens 6 cijfers). Niet opgeslagen.');
+        log('stored account number looks like a card suffix, ignoring');
+        return;
+      }
+      GM_setValue(STORE_ACCOUNT, digits);
+    });
+    GM_registerMenuCommand('Wis ICS rekeningnummer', function () {
+      GM_setValue(STORE_ACCOUNT, '');
+      log('Cleared stored account number');
     });
     GM_registerMenuCommand('Import config JSON', function () {
       const current = GM_getValue(STORE_CONFIG, '') || '';
@@ -778,7 +916,8 @@
       const filename = (period.slice(0, 5) === 'year-' ? period.slice(5) : period) + '.csv';
       prepareDownloadLink(li.querySelector('.ics-exporter-dl'), filename, csv);
     };
-    loadCsvForPeriod(period, li).then(done).catch(function () {
+    loadCsvForPeriod(period, li).then(done).catch(function (err) {
+      reportError('Transacties', err, '/sec/nl/sec/transactions');
       alert('Fout bij ophalen van transacties');
     });
   }
@@ -797,8 +936,8 @@
       // 'A' and batchSequenceNr '-1').
       const csv = toCsv(items, true);
       return postToFirefly(csv, filename);
-    }).catch(function () {
-      showResult('Fout bij ophalen van transacties.', 'error');
+    }).catch(function (err) {
+      reportError('Transacties', err, '/sec/nl/sec/transactions');
     }).then(function () {
       btn.disabled = false;
       btn.textContent = original;
@@ -852,7 +991,8 @@
         }
         const filename = 'ICS_' + range.startDate + '_' + range.endDate + '.csv';
         downloadCsv(filename, csv);
-      }).catch(function () {
+      }).catch(function (err) {
+        reportError('Transacties', err, '/sec/nl/sec/transactions/search');
         alert('Fout bij ophalen van transacties');
       }).then(function () {
         btn.disabled = false;
@@ -875,8 +1015,8 @@
         }
         const csv = toCsv(items, true);
         return postToFirefly(csv, filename);
-      }).catch(function () {
-        showResult('Fout bij ophalen van transacties.', 'error');
+      }).catch(function (err) {
+        reportError('Transacties', err, '/sec/nl/sec/transactions/search');
       }).then(function () {
         btn.disabled = false;
         btn.textContent = 'Naar Firefly';
@@ -893,6 +1033,8 @@
     lastPeriod = null;
 
     if (data && data.length) {
+      const box = qs('.ics-ff-result');
+      if (box) { box.hidden = true; box.textContent = ''; box.classList.remove('is-ok', 'is-error'); }
       data.forEach(function (period) {
         const year = period.period.slice(0, 4);
         if (years.indexOf(year) === -1) {
@@ -945,6 +1087,7 @@
 
     const select = qs('#jaren');
     select.querySelectorAll('option[data-year-option]').forEach(o => o.remove());
+    ensureEigenPeriodeOption();
     let highestYear = 0;
     years.forEach(function (year) {
       const opt = document.createElement('option');
@@ -957,90 +1100,263 @@
     if (highestYear) {
       select.value = String(highestYear);
       filterPeriodList();
+    } else {
+      showEigenPeriode(true);
     }
   }
 
+  let periodsRequestedFor = '';
+
   function getPeriods() {
-    icsGet('/sec/nl/sec/periods', { accountNumber: cardNumber }).then(loadPeriods).catch(function () {
-      showResult('Fout bij ophalen van periodes.', 'error');
+    if (!isValidAccountNumber(cardNumber)) {
+      const msg = 'Periodes overgeslagen: geen geldig rekeningnummer (minstens 6 cijfers).';
+      log(msg);
+      showResult(msg, 'error');
+      showEigenPeriode(true);
+      return;
+    }
+    if (periodsRequestedFor === String(cardNumber)) return;
+    periodsRequestedFor = String(cardNumber);
+    icsGet('/sec/nl/sec/periods', { accountNumber: cardNumber }).then(function (data) {
+      loadPeriods(data);
+    }).catch(function (err) {
+      reportError('Periodes', err, '/sec/nl/sec/periods');
+      showEigenPeriode(true);
     });
   }
 
-  const STORE_ACCOUNT = 'ics_account_number';
   let uiShown = false;
+  let loggedDomSuffix = false;
 
   function checkCardNumberNodes() {
     document.querySelectorAll('.account-number, [class*="account-number"], [class*="accountNumber"], [data-testid*="account"]').forEach(function (node) {
       const txt = (node.textContent || '').replace(/\s/g, '');
-      if (/^([0-9]{6,})$/.test(txt)) {
-        cardNumber = parseInt(txt, 10);
-        log('Card number found in DOM');
+      const digits = digitsOf(txt);
+      if (digits.length && digits.length < 6) {
+        if (!loggedDomSuffix) {
+          loggedDomSuffix = true;
+          log('DOM value looks like a card suffix, ignoring');
+        }
+        return;
+      }
+      if (isValidAccountNumber(digits)) {
+        setAccountNumber(digits, 'DOM');
       }
     });
   }
 
+  function pickAccountNumber(obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    const named = ['accountNumber', 'accountId', 'number', 'account', 'rekeningnummer', 'rekeningNummer', 'id'];
+    for (let i = 0; i < named.length; i++) {
+      const val = obj[named[i]];
+      if (isValidAccountNumber(val)) return digitsOf(val);
+    }
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      if (!/account|number|rekening|id/i.test(keys[i])) continue;
+      const val = obj[keys[i]];
+      if (typeof val !== 'object' && isValidAccountNumber(val)) return digitsOf(val);
+    }
+    return '';
+  }
+
+  function listFromAccountsPayload(data) {
+    if (Array.isArray(data)) return data;
+    if (!data || typeof data !== 'object') return [];
+    const nested = [data.accounts, data.items, data.content, data.data, data.accountList, data.allAccounts];
+    for (let i = 0; i < nested.length; i++) {
+      const v = nested[i];
+      if (Array.isArray(v)) return v;
+      if (v && typeof v === 'object' && Array.isArray(v.content)) return v.content;
+      if (v && typeof v === 'object' && Array.isArray(v.items)) return v.items;
+    }
+    return [data];
+  }
+
+  function accountFromPayload(data, label) {
+    const topKeys = Array.isArray(data)
+      ? ['<array:' + data.length + '>']
+      : (data && typeof data === 'object' ? Object.keys(data) : ['<' + typeof data + '>']);
+    const list = listFromAccountsPayload(data);
+    const first = list[0] && typeof list[0] === 'object' ? Object.keys(list[0]) : [];
+    log(label + ' keys: ' + topKeys.join(', ') + ' first item keys: ' + (first.length ? first.join(', ') : '(none)'));
+    for (let i = 0; i < list.length; i++) {
+      const nr = pickAccountNumber(list[i]);
+      if (nr) return nr;
+    }
+    const fallback = pickAccountNumber(data);
+    if (fallback) return fallback;
+    throw new Error('no accountNumber');
+  }
+
   function tryAccountsApi() {
     const paths = ['/sec/nl/sec/allaccountsv2', '/sec/nl/sec/allaccounts'];
-    let chain = Promise.reject();
-    paths.forEach(function (path) {
+    const origins = icsOrigins();
+    const attempts = [];
+    origins.forEach(function (origin) {
+      paths.forEach(function (path) {
+        attempts.push({ origin: origin, path: path, withAccount: false });
+        if (isValidAccountNumber(cardNumber)) {
+          attempts.push({ origin: origin, path: path, withAccount: true });
+        }
+      });
+    });
+
+    let chain = Promise.reject(new Error('start'));
+    attempts.forEach(function (attempt) {
       chain = chain.catch(function () {
-        return icsGet(path, {}).then(function (data) {
-          const list = Array.isArray(data) ? data : (data && (data.accounts || data.items)) || [];
-          const acc = list.find(a => a && a.accountNumber);
-          if (!acc) throw new Error('no accountNumber');
-          return acc.accountNumber;
+        const params = attempt.withAccount ? { accountNumber: cardNumber } : {};
+        const label = 'GET ' + attempt.origin + attempt.path + (attempt.withAccount ? ' (with accountNumber)' : '');
+        log('Trying ' + label);
+        return icsGet(attempt.path, params, attempt.origin).then(function (data) {
+          return accountFromPayload(data, attempt.path);
+        }).catch(function (err) {
+          log(formatCaught('Accounts', err, attempt.path));
+          throw err;
         });
       });
     });
     return chain;
   }
 
+  function installPageApiHook() {
+    if (window.__icsffMsgHooked) return;
+    window.__icsffMsgHooked = true;
+    window.addEventListener('message', function (ev) {
+      if (ev.source !== window) {
+        try { if (ev.source !== unsafeWindow) return; } catch (e) { return; }
+      }
+      const data = ev.data;
+      if (!data || typeof data !== 'object' || typeof data.icsffApi !== 'string') return;
+      log('page API: ' + data.icsffApi);
+    });
+
+    let target;
+    try {
+      target = unsafeWindow;
+    } catch (e) {
+      target = window;
+    }
+    if (!target || target.__icsffHooked) return;
+    target.__icsffHooked = true;
+
+    function interesting(url) {
+      try {
+        const u = new URL(String(url), window.location.href);
+        const hay = u.pathname + u.search;
+        return /\/sec\/|\/api\/|transaction|period|account/i.test(hay);
+      } catch (e) {
+        return /\/sec\/|\/api\/|transaction|period|account/i.test(String(url || ''));
+      }
+    }
+
+    function mask(url) {
+      try {
+        const u = new URL(String(url), window.location.href);
+        const search = u.search.replace(/\d+/g, '#');
+        return u.pathname + search;
+      } catch (e) {
+        return String(url || '').replace(/\d+/g, '#');
+      }
+    }
+
+    function report(method, url) {
+      if (!url || !interesting(url)) return;
+      window.postMessage({ icsffApi: String(method || 'GET').toUpperCase() + ' ' + mask(url) }, '*');
+    }
+
+    const ofetch = target.fetch;
+    if (typeof ofetch === 'function') {
+      target.fetch = function (input, init) {
+        try {
+          const url = typeof input === 'string' ? input : (input && input.url);
+          const method = (init && init.method) || (input && input.method) || 'GET';
+          report(method, url);
+        } catch (e) { /* ignore */ }
+        return ofetch.apply(this, arguments);
+      };
+    }
+
+    const XHR = target.XMLHttpRequest;
+    if (XHR && XHR.prototype && XHR.prototype.open) {
+      const oxhr = XHR.prototype.open;
+      XHR.prototype.open = function (method, url) {
+        try { report(method, url); } catch (e) { /* ignore */ }
+        return oxhr.apply(this, arguments);
+      };
+    }
+    log('page API hook installed');
+  }
+
   function showUI() {
-    if (uiShown) return;
-    uiShown = true;
-    panel.style.display = 'block';
-    qs('span.card-no').textContent = cardNumber ? String(cardNumber) : '?';
-    if (cardNumber) {
+    const first = !uiShown;
+    if (first) {
+      uiShown = true;
+      panel.style.display = 'block';
+      ensureEigenPeriodeOption();
+      prefillCustomRange(false);
+    }
+    qs('span.card-no').textContent = isValidAccountNumber(cardNumber) ? String(cardNumber) : '?';
+    if (isValidAccountNumber(cardNumber)) {
       getPeriods();
-    } else {
-      showResult('Rekeningnummer niet gevonden. Zet het via Tampermonkey-menu \'ICS rekeningnummer\' en herlaad.', 'error');
+    } else if (first) {
+      showEigenPeriode(true);
+      const msg = 'Rekeningnummer niet gevonden of te kort (minstens 6 cijfers). Eigen periode staat klaar (2025-04-01 t/m vandaag). Zet het nummer via Tampermonkey-menu \'ICS rekeningnummer\' of wacht op auto-detect.';
+      log(msg);
+      showResult(msg, 'error');
     }
   }
 
   function getCardNumber() {
     log('Looking for card number');
-    const stored = GM_getValue(STORE_ACCOUNT, '');
+    const stored = digitsOf(GM_getValue(STORE_ACCOUNT, '') || '');
     if (stored) {
-      cardNumber = parseInt(stored, 10);
-      log('Card number from settings');
-      showUI();
-      return;
+      if (stored.length < 6) {
+        log('stored account number looks like a card suffix, ignoring');
+      } else {
+        setAccountNumber(stored, 'settings');
+        showUI();
+      }
     }
+
     tryAccountsApi().then(function (nr) {
-      if (cardNumber) return;
-      cardNumber = parseInt(nr, 10);
-      log('Card number from accounts API');
+      if (!setAccountNumber(nr, 'accounts API')) return;
+      showUI();
     }).catch(function () { log('Accounts API gave no card number'); });
+
+    if (isValidAccountNumber(cardNumber) && uiShown) return;
+
     let tries = 0;
     cardNumberInterval = setInterval(function () {
       tries++;
-      if (!cardNumber) checkCardNumberNodes();
-      if (cardNumber !== 0 || tries >= 20) {
+      if (!isValidAccountNumber(cardNumber)) checkCardNumberNodes();
+      if (isValidAccountNumber(cardNumber) || tries >= 20) {
         clearInterval(cardNumberInterval);
-        log(cardNumber ? 'Showing UI' : 'Showing UI without card number');
+        log(isValidAccountNumber(cardNumber) ? 'Showing UI' : 'Showing UI without card number');
         showUI();
       }
     }, 500);
   }
 
   function bootICS() {
+    if (!document.body || !document.head) return;
+    if (document.getElementById('ics-exporter-style')) return;
     document.body.appendChild(panel);
     document.head.appendChild(style);
     bindUi();
+    ensureEigenPeriodeOption();
+    prefillCustomRange(false);
     getCardNumber();
   }
 
+  function whenReady(fn) {
+    if (document.body && document.head) fn();
+    else document.addEventListener('DOMContentLoaded', fn);
+  }
+
+  installPageApiHook();
   registerMenu();
   log('Loaded v' + VERSION);
-  bootICS();
+  whenReady(bootICS);
 })();
