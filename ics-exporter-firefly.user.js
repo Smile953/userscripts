@@ -1,16 +1,12 @@
 // ==UserScript==
 // @name         0. ICS Exporter (Firefly)
 // @namespace    violentmonkey
-// @version      1.1
+// @version      1.2
 // @description  ICS naar CSV, met upload naar Firefly III Data Importer
 // @author       Smile953 (fork of ICS Exporter v0.12 by IeuanK / Oon)
 // @license      GPL-3.0
-// @match        https://icscards.nl/mijn*
-// @match        https://www.icscards.nl/mijn*
-// @match        https://icscards.nl/abnamro/mijn/*
-// @match        https://www.icscards.nl/abnamro/mijn/*
-// @match        https://www.icscards.nl/web/consumer/dashboard
-// @match        https://www.icscards.nl/web/consumer/abnamro/dashboard
+// @match        https://icscards.nl/*
+// @match        https://www.icscards.nl/*
 // @updateURL    https://raw.githubusercontent.com/Smile953/userscripts/main/ics-exporter-firefly.user.js
 // @downloadURL  https://raw.githubusercontent.com/Smile953/userscripts/main/ics-exporter-firefly.user.js
 // @run-at       document-idle
@@ -37,7 +33,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.1';
+  const VERSION = '1.2';
   const DEFAULT_HOST = 'https://f3-di-csv.inc-gamers.com';
   const STORE_HOST = 'fireflyHost';
   const STORE_SECRET = 'autouploadSecret';
@@ -680,6 +676,11 @@
       if (next === null) return;
       if (String(next)) GM_setValue(STORE_SECRET, String(next));
     });
+    GM_registerMenuCommand('ICS rekeningnummer', function () {
+      const next = window.prompt('ICS rekeningnummer (leeg = automatisch)', GM_getValue('ics_account_number', '') || '');
+      if (next === null) return;
+      GM_setValue('ics_account_number', String(next).replace(/\D/g, ''));
+    });
     GM_registerMenuCommand('Import config JSON', function () {
       const current = GM_getValue(STORE_CONFIG, '') || '';
       const next = window.prompt('Import config JSON', current);
@@ -964,29 +965,68 @@
     });
   }
 
+  const STORE_ACCOUNT = 'ics_account_number';
+  let uiShown = false;
+
   function checkCardNumberNodes() {
-    document.querySelectorAll('.account-number').forEach(function (node) {
-      const txt = (node.textContent || '').trim();
+    document.querySelectorAll('.account-number, [class*="account-number"], [class*="accountNumber"], [data-testid*="account"]').forEach(function (node) {
+      const txt = (node.textContent || '').replace(/\s/g, '');
       if (/^([0-9]{6,})$/.test(txt)) {
         cardNumber = parseInt(txt, 10);
-        log('Card number found');
+        log('Card number found in DOM');
       }
     });
   }
 
+  function tryAccountsApi() {
+    const paths = ['/sec/nl/sec/allaccountsv2', '/sec/nl/sec/allaccounts'];
+    let chain = Promise.reject();
+    paths.forEach(function (path) {
+      chain = chain.catch(function () {
+        return icsGet(path, {}).then(function (data) {
+          const list = Array.isArray(data) ? data : (data && (data.accounts || data.items)) || [];
+          const acc = list.find(a => a && a.accountNumber);
+          if (!acc) throw new Error('no accountNumber');
+          return acc.accountNumber;
+        });
+      });
+    });
+    return chain;
+  }
+
   function showUI() {
+    if (uiShown) return;
+    uiShown = true;
     panel.style.display = 'block';
-    qs('span.card-no').textContent = String(cardNumber);
-    getPeriods();
+    qs('span.card-no').textContent = cardNumber ? String(cardNumber) : '?';
+    if (cardNumber) {
+      getPeriods();
+    } else {
+      showResult('Rekeningnummer niet gevonden. Zet het via Tampermonkey-menu \'ICS rekeningnummer\' en herlaad.', 'error');
+    }
   }
 
   function getCardNumber() {
     log('Looking for card number');
+    const stored = GM_getValue(STORE_ACCOUNT, '');
+    if (stored) {
+      cardNumber = parseInt(stored, 10);
+      log('Card number from settings');
+      showUI();
+      return;
+    }
+    tryAccountsApi().then(function (nr) {
+      if (cardNumber) return;
+      cardNumber = parseInt(nr, 10);
+      log('Card number from accounts API');
+    }).catch(function () { log('Accounts API gave no card number'); });
+    let tries = 0;
     cardNumberInterval = setInterval(function () {
-      checkCardNumberNodes();
-      if (cardNumber !== 0) {
+      tries++;
+      if (!cardNumber) checkCardNumberNodes();
+      if (cardNumber !== 0 || tries >= 20) {
         clearInterval(cardNumberInterval);
-        log('Showing UI');
+        log(cardNumber ? 'Showing UI' : 'Showing UI without card number');
         showUI();
       }
     }, 500);
