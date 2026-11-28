@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         1. ICS Exporter (Firefly)
 // @namespace    violentmonkey
-// @version      1.5
+// @version      1.6
 // @description  ICS naar CSV, met upload naar Firefly III Data Importer
 // @author       Smile953 (fork of ICS Exporter v0.12 by IeuanK / Oon)
 // @license      GPL-3.0
@@ -35,7 +35,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.5';
+  const VERSION = '1.6';
   const DEFAULT_HOST = 'https://f3-di-csv.inc-gamers.com';
   const STORE_HOST = 'fireflyHost';
   const STORE_SECRET = 'autouploadSecret';
@@ -622,16 +622,84 @@
     return icsGet(path, params);
   }
 
+  function periodsInRange(startDate, endDate) {
+    const startMonth = startDate.slice(0, 7);
+    const endMonth = endDate.slice(0, 7);
+    const loaded = [];
+    Object.keys(periodsByYear).forEach(function (year) {
+      periodsByYear[year].periods.forEach(function (p) {
+        const ps = String(p.startDatePeriod || (p.period + '-01')).slice(0, 10);
+        const pe = String(p.endDatePeriod || (p.period + '-31')).slice(0, 10);
+        if (pe >= startDate && ps <= endDate) loaded.push((p.currentPeriod ? 'cur-' : '') + p.period);
+      });
+    });
+    if (loaded.length) return loaded;
+    // No period list loaded: fall back to calendar months (plus one extra, billing periods run over month ends).
+    const ids = [];
+    let y = Number(startMonth.slice(0, 4));
+    let m = Number(startMonth.slice(5, 7));
+    let ey = Number(endMonth.slice(0, 4));
+    let em = Number(endMonth.slice(5, 7)) + 1;
+    if (em > 12) { em = 1; ey++; }
+    while (y < ey || (y === ey && m <= em)) {
+      ids.push(y + '-' + String(m).padStart(2, '0'));
+      m++;
+      if (m > 12) { m = 1; y++; }
+    }
+    return ids;
+  }
+
+  function itemDate(item) {
+    const keys = ['transactionDate', 'date', 'bookingDate', 'processingDate'];
+    for (let i = 0; i < keys.length; i++) {
+      const v = item && item[keys[i]];
+      if (v && /^\d{4}-\d{2}-\d{2}/.test(String(v))) return String(v).slice(0, 10);
+    }
+    return '';
+  }
+
   function getCustomRangeItems(startDate, endDate) {
     if (!isValidAccountNumber(cardNumber)) {
       const err = new Error('geen geldig rekeningnummer (minstens 6 cijfers)');
-      err.icsPath = '/sec/nl/sec/transactions/search';
+      err.icsPath = '/sec/nl/sec/transactions';
       return Promise.reject(err);
     }
-    return icsGet('/sec/nl/sec/transactions/search', {
-      accountNumber: cardNumber,
-      fromDate: startDate,
-      untilDate: endDate
+    // transactions/search gives HTTP 500 (T00001) for longer ranges, so fetch per billing period and combine.
+    const ids = periodsInRange(startDate, endDate);
+    log('Eigen periode: ' + ids.length + ' periodes ophalen');
+    const seen = new Set();
+    const all = [];
+    let done = 0;
+    let failed = 0;
+    function next() {
+      if (!ids.length) return Promise.resolve();
+      const id = ids.shift();
+      return getDataForPeriod(id).then(function (items) {
+        (items || []).forEach(function (it) {
+          const key = JSON.stringify(it);
+          if (seen.has(key)) return;
+          seen.add(key);
+          const d = itemDate(it);
+          if (d && (d < startDate || d > endDate)) return;
+          all.push(it);
+        });
+      }).catch(function (err) {
+        failed++;
+        log(formatCaught('Periode', err, '/sec/nl/sec/transactions'));
+      }).then(function () {
+        done++;
+        showResult('Periodes opgehaald: ' + done + ' (' + all.length + ' transacties' + (failed ? ', ' + failed + ' mislukt' : '') + ')', 'ok');
+        return next();
+      });
+    }
+    return next().then(function () {
+      log('Eigen periode klaar: ' + all.length + ' transacties, ' + failed + ' periodes mislukt');
+      if (!all.length && failed) {
+        const err = new Error('alle periodes mislukt');
+        err.icsPath = '/sec/nl/sec/transactions';
+        throw err;
+      }
+      return all;
     });
   }
 
@@ -992,7 +1060,7 @@
         const filename = 'ICS_' + range.startDate + '_' + range.endDate + '.csv';
         downloadCsv(filename, csv);
       }).catch(function (err) {
-        reportError('Transacties', err, '/sec/nl/sec/transactions/search');
+        reportError('Transacties', err, '/sec/nl/sec/transactions');
         alert('Fout bij ophalen van transacties');
       }).then(function () {
         btn.disabled = false;
@@ -1016,7 +1084,7 @@
         const csv = toCsv(items, true);
         return postToFirefly(csv, filename);
       }).catch(function (err) {
-        reportError('Transacties', err, '/sec/nl/sec/transactions/search');
+        reportError('Transacties', err, '/sec/nl/sec/transactions');
       }).then(function () {
         btn.disabled = false;
         btn.textContent = 'Naar Firefly';
