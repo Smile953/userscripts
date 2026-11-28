@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.3
+// @version      2.4
 // @description  Grok Imagine: download button for the open image/video.
 // @author       Smile953
 // @match        https://grok.com/imagine*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.3';
+  const VERSION = '2.4';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
@@ -153,8 +153,11 @@
     if (!leaf) return null;
     // Walk up to the row that also holds the - / + buttons.
     let node = leaf.parentElement;
-    while (node && node !== document.body && node.querySelectorAll('button').length < 2) node = node.parentElement;
-    return node && node !== document.body ? node : null;
+    const realButtons = n => Array.from(n.querySelectorAll('button')).filter(b => b.id !== 'gt-dl-btn').length;
+    let depth = 0;
+    while (node && node !== document.body && realButtons(node) < 2 && depth++ < 4) node = node.parentElement;
+    if (!node || node === document.body || realButtons(node) < 2 || realButtons(node) > 6) return null;
+    return node;
   }
 
   function makeButton() {
@@ -173,7 +176,7 @@
     let btn = document.getElementById('gt-dl-btn');
     const zoom = findZoomControl();
     if (zoom) {
-      if (btn && btn.parentElement === zoom.parentElement && btn.nextElementSibling === zoom) return;
+      if (btn && btn.isConnected && btn.classList.contains('gt-inline')) return;
       if (!btn) btn = makeButton();
       btn.classList.add('gt-inline');
       zoom.parentElement.insertBefore(btn, zoom);
@@ -187,8 +190,13 @@
     if (placedLogged !== 'float') { placedLogged = 'float'; log('Zoom control not found, floating button top-right'); }
   }
 
-  // Re-add the button if the SPA replaces the body content.
-  new MutationObserver(ensureButton).observe(document.body, { childList: true, subtree: true });
+  // Re-check at most once per second, so our own DOM change can't cause a loop.
+  let pending = false;
+  new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => { pending = false; try { ensureButton(); } catch (e) { log('ensureButton error', e); } }, 1000);
+  }).observe(document.body, { childList: true, subtree: true });
   ensureButton();
   log('Loaded v' + VERSION);
 })();

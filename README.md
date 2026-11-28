@@ -6,7 +6,7 @@ To install a script, open its raw URL in a browser with Tampermonkey installed. 
 
 | Script | Version | Install |
 | --- | --- | --- |
-| [zz. Grok Imagine Tools](grok-imagine-tools.user.js) | 2.3 | [raw](https://raw.githubusercontent.com/Smile953/userscripts/main/grok-imagine-tools.user.js) |
+| [zz. Grok Imagine Tools](grok-imagine-tools.user.js) | 2.4 | [raw](https://raw.githubusercontent.com/Smile953/userscripts/main/grok-imagine-tools.user.js) |
 | [FetLife Image Saver](fetlife-image-saver.user.js) | 1.4 | [raw](https://raw.githubusercontent.com/Smile953/userscripts/main/fetlife-image-saver.user.js) |
 | [X Video Downloader](x-video-downloader.user.js) | 1.2 | [raw](https://raw.githubusercontent.com/Smile953/userscripts/main/x-video-downloader.user.js) |
 | [Autotask Ticket Due Time 17:30](autotask-due-time.user.js) | 1.5 | [raw](https://raw.githubusercontent.com/Smile953/userscripts/main/autotask-due-time.user.js) |
