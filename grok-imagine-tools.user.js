@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.4
-// @description  Grok Imagine: download button for the open image/video.
+// @version      2.5
+// @description  Grok Imagine (incl. agent mode): download button for images/videos, only when HD (720p+ shortest side), plus an Upscale button that triggers Grok's native video upscale.
 // @author       Smile953
 // @match        https://grok.com/imagine*
 // @match        https://www.grok.com/imagine*
@@ -19,30 +19,78 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.4';
+  const VERSION = '2.5';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
+  const MIN_HD = 720;          // shortest side (px) required for download
+  const MIN_AREA_IMG = 40000;  // ignore thumbnails/icons
+  const MIN_AREA_VID = 10000;  // videos in agent-mode cards can be small
+  const OWN = '[data-gt]';     // every node we create carries data-gt
+
   const style = document.createElement('style');
+  style.setAttribute('data-gt', '1');
   style.textContent = `
-    #gt-dl-btn {
-      position: fixed; right: 16px; top: 72px; z-index: 2147483646;
-      width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer;
+    .gt-grp { display: inline-flex; gap: 6px; align-items: center; flex: 0 0 auto; }
+    #gt-group { position: fixed; right: 16px; top: 72px; z-index: 2147483646; }
+    #gt-group.gt-inline { position: static; margin-right: 8px; }
+    .gt-b {
+      width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer; padding: 0;
       background: rgba(20,20,20,.85); color: #fff; font-size: 17px; line-height: 36px; opacity: .55; text-align: center;
-      box-shadow: 0 2px 10px rgba(0,0,0,.4); transition: transform .1s, background .2s;
+      box-shadow: 0 2px 10px rgba(0,0,0,.4); transition: transform .1s, background .2s, opacity .2s; flex: 0 0 auto;
     }
-    #gt-dl-btn:hover { opacity: 1; transform: scale(1.08); background: rgba(40,40,40,.95); }
-    #gt-dl-btn.busy { opacity: .6; cursor: wait; }
-    #gt-dl-btn.ok { background: #1f8f4e; }
-    #gt-dl-btn.err { background: #b3261e; }
-    #gt-dl-btn.gt-inline {
-      position: static; width: 28px; height: 28px; line-height: 28px; font-size: 15px;
-      margin-right: 8px; opacity: .8; box-shadow: none; background: rgba(255,255,255,.08); flex: 0 0 auto;
+    .gt-b:hover { opacity: 1; transform: scale(1.08); background: rgba(40,40,40,.95); }
+    .gt-b.busy { opacity: .6; cursor: wait; }
+    .gt-b.ok { background: #1f8f4e; }
+    .gt-b.err { background: #b3261e; }
+    .gt-b.gt-nohd { opacity: .3; cursor: help; filter: grayscale(1); }
+    .gt-b.gt-nohd:hover { opacity: .6; transform: none; }
+    .gt-inline .gt-b { width: 28px; height: 28px; line-height: 28px; font-size: 15px; box-shadow: none; background: rgba(255,255,255,.08); opacity: .8; }
+    .gt-inline .gt-b.gt-nohd { opacity: .35; }
+    .gt-inline .gt-b.ok { background: #1f8f4e; }
+    .gt-inline .gt-b.err { background: #b3261e; }
+    .gt-ov { position: absolute; top: 8px; right: 52px; z-index: 40; opacity: .7; transition: opacity .15s; }
+    .gt-ov:hover { opacity: 1; }
+    .gt-ov .gt-b { width: 26px; height: 26px; line-height: 26px; font-size: 13px; box-shadow: none; background: rgba(0,0,0,.55); opacity: 1; }
+    .gt-ov .gt-b.gt-nohd { opacity: .5; }
+    .gt-ov .gt-b.ok { background: #1f8f4e; }
+    .gt-ov .gt-b.err { background: #b3261e; }
+    #gt-toast {
+      position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 2147483647;
+      background: rgba(20,20,20,.95); color: #fff; font: 13px/1.4 system-ui, sans-serif; padding: 9px 14px; border-radius: 10px;
+      box-shadow: 0 4px 18px rgba(0,0,0,.5); max-width: 80vw; display: flex; gap: 10px; align-items: center;
     }
+    #gt-toast button { background: #2d6cdf; color: #fff; border: none; border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; }
   `;
   document.head.appendChild(style);
 
-  // ---------- Download button ----------
+  const isOurs = n => !!(n && (n.nodeType === 1 ? n : n.parentElement) && (n.nodeType === 1 ? n : n.parentElement).closest(OWN));
+
+  // ---------- Toast ----------
+  let toastTimer = 0;
+  function toast(msg, actionLabel, action) {
+    let t = document.getElementById('gt-toast');
+    if (t) t.remove();
+    t = document.createElement('div');
+    t.id = 'gt-toast';
+    t.setAttribute('data-gt', '1');
+    const s = document.createElement('span');
+    s.textContent = msg;
+    t.appendChild(s);
+    if (actionLabel && action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = actionLabel;
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); t.remove(); action(); });
+      t.appendChild(b);
+    }
+    document.body.appendChild(t);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.remove(), actionLabel ? 8000 : 5000);
+    log('Toast:', msg);
+  }
+
+  // ---------- Media detection ----------
   function visibleArea(el) {
     const r = el.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
@@ -52,25 +100,41 @@
 
   function mediaUrl(el) {
     if (el.tagName === 'VIDEO') {
-      const src = el.currentSrc || el.src || (el.querySelector('source') || {}).src || '';
-      return src;
+      const srcEl = el.querySelector('source[src]');
+      return el.currentSrc || el.src || (srcEl && srcEl.src) || el.getAttribute('data-src') || '';
     }
-    return el.currentSrc || el.src || '';
+    return el.currentSrc || el.src || el.getAttribute('data-src') || '';
   }
 
   function findMainMedia() {
-    let best = null, bestArea = 0;
+    let best = null, bestScore = 0;
     document.querySelectorAll('video, img').forEach(el => {
+      if (isOurs(el)) return;
       const url = mediaUrl(el);
-      if (!url || url.startsWith('data:') && url.length < 2000) return;
-      if (el.closest('#gt-dl-btn')) return;
-      let area = visibleArea(el);
-      if (el.tagName === 'VIDEO') area *= 1.5; // prefer video over its poster image
-      if (area > bestArea) { best = el; bestArea = area; }
+      if (!url || (url.startsWith('data:') && url.length < 2000)) return;
+      const isVid = el.tagName === 'VIDEO';
+      const area = visibleArea(el);
+      if (area < (isVid ? MIN_AREA_VID : MIN_AREA_IMG)) return;
+      const score = isVid ? area * 1.5 : area; // prefer video over its poster image
+      if (score > bestScore) { best = el; bestScore = score; }
     });
-    return bestArea > 40000 ? best : null; // ignore thumbnails/icons
+    return best;
   }
 
+  // Resolution + HD gate. min(w,h) >= 720.
+  function dims(el) {
+    if (!el) return { w: 0, h: 0 };
+    return el.tagName === 'VIDEO'
+      ? { w: el.videoWidth || 0, h: el.videoHeight || 0 }
+      : { w: el.naturalWidth || 0, h: el.naturalHeight || 0 };
+  }
+  function hdInfo(el) {
+    const { w, h } = dims(el);
+    if (!w || !h) return { known: false, hd: false, w, h, label: '?' };
+    return { known: true, hd: Math.min(w, h) >= MIN_HD, w, h, label: w + 'x' + h };
+  }
+
+  // ---------- Download ----------
   function extFor(url, el, mime) {
     const m = (url.split('?')[0].match(/\.(mp4|webm|mov|png|jpe?g|webp|gif)$/i) || [])[1];
     if (m) return m.toLowerCase().replace('jpeg', 'jpg');
@@ -97,6 +161,7 @@
     const href = URL.createObjectURL(blob);
     a.href = href;
     a.download = name;
+    a.setAttribute('data-gt', '1');
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -123,11 +188,25 @@
     setTimeout(() => btn.classList.remove(cls), 1500);
   }
 
-  function download(btn) {
-    const el = findMainMedia();
-    if (!el) { log('Download: no large image/video on screen'); flash(btn, 'err'); return; }
+  function download(btn, el) {
+    el = el || findMainMedia();
+    if (!el) { log('Download: no image/video on screen'); toast('No image/video found on screen.'); flash(btn, 'err'); return; }
+    const info = hdInfo(el);
+    if (!info.known) {
+      log('Download blocked: resolution unknown yet');
+      toast('Resolution not loaded yet. Let the video load/play a moment, then try again.');
+      flash(btn, 'err');
+      return;
+    }
+    if (!info.hd) {
+      log('Download blocked: not HD', info.label);
+      const isVid = el.tagName === 'VIDEO';
+      toast('Not HD (' + info.label + ') \u2013 upscale first.', isVid ? 'Upscale' : '', isVid ? () => upscale(null, el) : null);
+      flash(btn, 'err');
+      return;
+    }
     const url = mediaUrl(el);
-    log('Download:', el.tagName.toLowerCase(), url.slice(0, 120));
+    log('Download:', el.tagName.toLowerCase(), info.label, url.slice(0, 120));
     btn.classList.add('busy');
     fetchBlob(url).then(blob => {
       const name = baseName(url) + '.' + extFor(url, el, blob.type);
@@ -146,57 +225,268 @@
     });
   }
 
+  // ---------- Upscale (drives Grok's native action) ----------
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function visible(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  }
+
+  // Radix-style menus open on pointerdown, so send the full event sequence.
+  function realClick(el) {
+    const o = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    try {
+      el.dispatchEvent(new PointerEvent('pointerdown', o));
+      el.dispatchEvent(new MouseEvent('mousedown', o));
+      el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, o, { buttons: 0 })));
+      el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, o, { buttons: 0 })));
+      el.dispatchEvent(new MouseEvent('click', Object.assign({}, o, { buttons: 0 })));
+    } catch (e) { el.click(); }
+  }
+
+  const labelOf = el => ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.textContent || '')).trim();
+  const CLICKABLE = 'button, [role="menuitem"], [role="button"], a, [role="option"]';
+
+  function findUpscaleItem(root) {
+    const cands = Array.from((root || document).querySelectorAll(CLICKABLE + ', [role="menu"] *'))
+      .filter(el => !isOurs(el) && visible(el) && /upscale/i.test(labelOf(el)) && labelOf(el).length < 60);
+    // Prefer the innermost match (the actual item, not a wrapper holding the whole menu).
+    return cands.reverse().find(el => !cands.some(o => o !== el && el.contains(o))) || cands[0] || null;
+  }
+
+  function menuTriggers(root) {
+    return Array.from(root.querySelectorAll('button, [role="button"], [aria-haspopup]')).filter(el => {
+      if (isOurs(el) || !visible(el)) return false;
+      const lab = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+      const txt = (el.textContent || '').trim();
+      return /more|option|menu|actions|ellipsis|overflow/i.test(lab) || /^(\u22EF|\u2026|\.\.\.|\u22EE|\u00B7\u00B7\u00B7)$/.test(txt) || /menu|true/i.test(el.getAttribute('aria-haspopup') || '');
+    });
+  }
+
+  async function waitFor(fn, ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { const r = fn(); if (r) return r; await sleep(120); }
+    return null;
+  }
+
+  function closeMenu() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+  }
+
+  let upscaling = false;
+  async function upscale(btn, el) {
+    el = el || findMainMedia();
+    if (!el || el.tagName !== 'VIDEO') { toast('Upscale only works on videos. Open a video first.'); log('Upscale: no video'); return; }
+    const info = hdInfo(el);
+    if (info.known && info.hd) { toast('Already HD (' + info.label + ').'); log('Upscale: already HD', info.label); return; }
+    if (upscaling) return;
+    upscaling = true;
+    if (btn) btn.classList.add('busy');
+    try {
+      log('Upscale: start,', info.label);
+      // 1) A visible inline "Upscale" button/menu item near the video.
+      let item = null, node = el.parentElement, depth = 0;
+      while (node && node !== document.body && depth++ < 10 && !item) { item = findUpscaleItem(node); node = node.parentElement; }
+      if (!item) item = findUpscaleItem(document);
+      if (item) {
+        log('Upscale: clicking inline item', labelOf(item).slice(0, 40));
+        realClick(item);
+        done(btn, 'ok');
+        return;
+      }
+      // 2) Open a "..." / more menu and click the item matching /upscale/i.
+      const tried = new Set();
+      let attempts = 0;
+      node = el.parentElement; depth = 0;
+      while (attempts < 6) {
+        let triggers = [];
+        while (node && !triggers.length) {
+          triggers = menuTriggers(node).filter(t => !tried.has(t));
+          if (!triggers.length) node = node.parentElement;
+          if (node === document.documentElement) break;
+        }
+        if (!triggers.length) break;
+        const vr = el.getBoundingClientRect(), cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
+        const dist = t => { const r = t.getBoundingClientRect(); return Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy); };
+        triggers.sort((a, b) => dist(a) - dist(b));
+        const t = triggers[0];
+        tried.add(t);
+        attempts++;
+        log('Upscale: opening menu via', (t.getAttribute('aria-label') || t.textContent || t.tagName).trim().slice(0, 40));
+        realClick(t);
+        const found = await waitFor(() => findUpscaleItem(document), 1500);
+        if (found) {
+          log('Upscale: clicking menu item', labelOf(found).slice(0, 40));
+          realClick(found);
+          done(btn, 'ok');
+          return;
+        }
+        closeMenu();
+        await sleep(200);
+        if (node && node.parentElement) node = node.parentElement; // widen search next round
+      }
+      log('Upscale: menu item not found');
+      toast('Upscale option not found. Open Grok\u2019s \u201C\u2026\u201D menu on the video and choose Upscale.');
+      if (btn) flash(btn, 'err');
+    } catch (e) {
+      log('Upscale error', e);
+      toast('Upscale failed: ' + e.message);
+      if (btn) flash(btn, 'err');
+    } finally {
+      upscaling = false;
+      if (btn) btn.classList.remove('busy');
+    }
+  }
+  function done(btn, cls) {
+    toast('Upscale requested. Download unlocks once the video is 720p+.');
+    if (btn) flash(btn, cls);
+  }
+
+  // ---------- UI: button groups ----------
+  function makeGroup(getTarget) {
+    const g = document.createElement('span');
+    g.className = 'gt-grp';
+    g.setAttribute('data-gt', '1');
+    const mk = (cls, txt, title) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'gt-b ' + cls;
+      b.setAttribute('data-gt', '1');
+      b.textContent = txt;
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      return b;
+    };
+    const dl = mk('gt-dl', '\u2B07', 'Download image/video');
+    const up = mk('gt-up', '\u2934', 'Upscale video to HD');
+    dl.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); download(dl, getTarget()); });
+    up.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); upscale(up, getTarget()); });
+    // Don't let Grok's own handlers (e.g. play/pause, card open) see our pointer events.
+    ['pointerdown', 'mousedown', 'mouseup', 'dblclick'].forEach(ev => g.addEventListener(ev, e => e.stopPropagation()));
+    g.append(dl, up);
+    g._dl = dl; g._up = up; g._get = getTarget;
+    return g;
+  }
+
+  function applyState(g, el) {
+    const dl = g._dl, up = g._up;
+    const info = hdInfo(el);
+    const isVid = !!el && el.tagName === 'VIDEO';
+    if (!el) {
+      dl.classList.add('gt-nohd'); up.classList.add('gt-nohd');
+      dl.title = 'Download (no image/video in view)'; up.title = 'Upscale (no video in view)';
+      return;
+    }
+    if (!info.known) {
+      dl.classList.add('gt-nohd');
+      dl.title = 'Checking resolution\u2026';
+    } else if (info.hd) {
+      dl.classList.remove('gt-nohd');
+      dl.title = 'Download (' + info.label + ')';
+    } else {
+      dl.classList.add('gt-nohd');
+      dl.title = 'Not HD (' + info.label + ') \u2013 upscale first';
+    }
+    if (!isVid) {
+      up.classList.add('gt-nohd');
+      up.title = 'Upscale only works on videos';
+    } else if (info.known && info.hd) {
+      up.classList.add('gt-nohd');
+      up.title = 'Already HD (' + info.label + ')';
+    } else {
+      up.classList.remove('gt-nohd');
+      up.title = 'Upscale video to HD' + (info.known ? ' (now ' + info.label + ')' : '');
+    }
+    dl.setAttribute('aria-label', dl.title);
+    up.setAttribute('aria-label', up.title);
+  }
+
   function findZoomControl() {
     // The zoom label ("100%") in the top toolbar, next to the - and + buttons.
     const leaf = Array.from(document.querySelectorAll('span, div, button, p')).find(el =>
-      el.children.length === 0 && /^\d{1,3}%$/.test((el.textContent || '').trim()) && el.offsetParent !== null);
+      !isOurs(el) && el.children.length === 0 && /^\d{1,3}%$/.test((el.textContent || '').trim()) && el.offsetParent !== null);
     if (!leaf) return null;
-    // Walk up to the row that also holds the - / + buttons.
+    // Walk up to the row that also holds the - / + buttons (our own buttons never count).
     let node = leaf.parentElement;
-    const realButtons = n => Array.from(n.querySelectorAll('button')).filter(b => b.id !== 'gt-dl-btn').length;
+    const realButtons = n => Array.from(n.querySelectorAll('button')).filter(b => !isOurs(b)).length;
     let depth = 0;
     while (node && node !== document.body && realButtons(node) < 2 && depth++ < 4) node = node.parentElement;
     if (!node || node === document.body || realButtons(node) < 2 || realButtons(node) > 6) return null;
     return node;
   }
 
-  function makeButton() {
-    const btn = document.createElement('button');
-    btn.id = 'gt-dl-btn';
-    btn.type = 'button';
-    btn.title = 'Download image/video';
-    btn.setAttribute('aria-label', 'Download image/video');
-    btn.textContent = '⬇';
-    btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); download(btn); });
-    return btn;
-  }
-
+  let toolbar = null;
   let placedLogged = '';
-  function ensureButton() {
-    let btn = document.getElementById('gt-dl-btn');
+  function ensureToolbar() {
+    if (!toolbar) { toolbar = makeGroup(findMainMedia); toolbar.id = 'gt-group'; }
     const zoom = findZoomControl();
     if (zoom) {
-      if (btn && btn.isConnected && btn.classList.contains('gt-inline')) return;
-      if (!btn) btn = makeButton();
-      btn.classList.add('gt-inline');
-      zoom.parentElement.insertBefore(btn, zoom);
-      if (placedLogged !== 'zoom') { placedLogged = 'zoom'; log('Button placed next to zoom control'); }
-      return;
+      if (!(toolbar.isConnected && toolbar.classList.contains('gt-inline'))) {
+        toolbar.classList.add('gt-inline');
+        zoom.parentElement.insertBefore(toolbar, zoom);
+        if (placedLogged !== 'zoom') { placedLogged = 'zoom'; log('Buttons placed next to zoom control'); }
+      }
+    } else if (!toolbar.isConnected || toolbar.classList.contains('gt-inline')) {
+      toolbar.classList.remove('gt-inline');
+      document.body.appendChild(toolbar);
+      if (placedLogged !== 'float') { placedLogged = 'float'; log('Zoom control not found, floating buttons top-right'); }
     }
-    if (btn && !btn.classList.contains('gt-inline')) return;
-    if (!btn) btn = makeButton();
-    btn.classList.remove('gt-inline');
-    document.body.appendChild(btn);
-    if (placedLogged !== 'float') { placedLogged = 'float'; log('Zoom control not found, floating button top-right'); }
+    applyState(toolbar, toolbar._get());
   }
 
-  // Re-check at most once per second, so our own DOM change can't cause a loop.
+  // Per-video overlay (agent mode: videos live in cards/canvas nodes with no zoom toolbar).
+  function ensureOverlays() {
+    document.querySelectorAll('video').forEach(v => {
+      if (isOurs(v)) return;
+      const parent = v.parentElement;
+      if (!parent) return;
+      const r = v.getBoundingClientRect();
+      let ov = v._gtOv;
+      const big = r.width * r.height >= MIN_AREA_VID && !!mediaUrl(v);
+      if (!big) { if (ov && ov.isConnected) ov.remove(); return; }
+      if (!ov) { ov = makeGroup(() => v); ov.classList.add('gt-ov'); v._gtOv = ov; v.setAttribute('data-gt-vid', '1'); }
+      if (ov.parentElement !== parent) {
+        if (getComputedStyle(parent).position === 'static') { parent.style.position = 'relative'; parent.setAttribute('data-gt-rel', '1'); }
+        parent.appendChild(ov);
+      }
+      // If the container is larger than the video, line the overlay up with the video's top-right corner.
+      const pr = parent.getBoundingClientRect();
+      const s = (pr.width && parent.offsetWidth) ? pr.width / parent.offsetWidth : 1;
+      const top = Math.max(0, Math.round((r.top - pr.top) / s)) + 8;
+      const right = Math.max(0, Math.round((pr.right - r.right) / s)) + 52;
+      if (ov._top !== top) { ov.style.top = top + 'px'; ov._top = top; }
+      if (ov._right !== right) { ov.style.right = right + 'px'; ov._right = right; }
+      applyState(ov, v);
+    });
+  }
+
+  function tick() {
+    try { ensureToolbar(); ensureOverlays(); } catch (e) { log('tick error', e); }
+  }
+
+  // DOM changes: ignore our own nodes, and re-check at most once per second.
   let pending = false;
-  new MutationObserver(() => {
+  new MutationObserver(muts => {
     if (pending) return;
+    if (muts.every(m => isOurs(m.target) || (Array.from(m.addedNodes).concat(Array.from(m.removedNodes)).every(isOurs)))) return;
     pending = true;
-    setTimeout(() => { pending = false; try { ensureButton(); } catch (e) { log('ensureButton error', e); } }, 1000);
+    setTimeout(() => { pending = false; tick(); }, 1000);
   }).observe(document.body, { childList: true, subtree: true });
-  ensureButton();
+
+  // Media events don't bubble, so listen in the capture phase: resolution/src changes update the HD state.
+  let evPending = false;
+  ['loadedmetadata', 'loadeddata', 'resize', 'emptied', 'durationchange'].forEach(ev =>
+    document.addEventListener(ev, e => {
+      if (!(e.target instanceof HTMLVideoElement) || isOurs(e.target) || evPending) return;
+      evPending = true;
+      setTimeout(() => { evPending = false; tick(); }, 150);
+    }, true));
+  document.addEventListener('load', e => { if (e.target instanceof HTMLImageElement && !isOurs(e.target) && !evPending) { evPending = true; setTimeout(() => { evPending = false; tick(); }, 300); } }, true);
+
+  // Cheap safety net for lazy-loaded videos / scrolling / canvas panning.
+  setInterval(tick, 2500);
+  tick();
   log('Loaded v' + VERSION);
 })();
