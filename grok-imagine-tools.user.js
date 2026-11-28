@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.5
-// @description  Grok Imagine (incl. agent mode): download button for images/videos, only when HD (720p+ shortest side), plus an Upscale button that triggers Grok's native video upscale.
+// @version      2.6
+// @description  Grok Imagine (incl. agent mode): toolbar download + upscale buttons. Download only when HD (720p+ shortest side); Upscale triggers Grok's native video upscale.
 // @author       Smile953
 // @match        https://grok.com/imagine*
 // @match        https://www.grok.com/imagine*
@@ -19,21 +19,21 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.5';
+  const VERSION = '2.6';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
   const MIN_HD = 720;          // shortest side (px) required for download
   const MIN_AREA_IMG = 40000;  // ignore thumbnails/icons
-  const MIN_AREA_VID = 10000;  // videos in agent-mode cards can be small
+  const MIN_AREA_VID = 20000;  // main-canvas videos; chat/strip thumbs are also region-excluded
   const OWN = '[data-gt]';     // every node we create carries data-gt
 
   const style = document.createElement('style');
   style.setAttribute('data-gt', '1');
   style.textContent = `
     .gt-grp { display: inline-flex; gap: 6px; align-items: center; flex: 0 0 auto; }
-    #gt-group { position: fixed; right: 16px; top: 72px; z-index: 2147483646; }
-    #gt-group.gt-inline { position: static; margin-right: 8px; }
+    #gt-group { position: fixed; top: 20px; left: calc(50% + 70px); z-index: 2147483646; }
+    #gt-group.gt-inline { position: static; left: auto; top: auto; margin-left: 8px; margin-right: 8px; }
     .gt-b {
       width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer; padding: 0;
       background: rgba(20,20,20,.85); color: #fff; font-size: 17px; line-height: 36px; opacity: .55; text-align: center;
@@ -49,12 +49,6 @@
     .gt-inline .gt-b.gt-nohd { opacity: .35; }
     .gt-inline .gt-b.ok { background: #1f8f4e; }
     .gt-inline .gt-b.err { background: #b3261e; }
-    .gt-ov { position: absolute; top: 8px; right: 52px; z-index: 40; opacity: .7; transition: opacity .15s; }
-    .gt-ov:hover { opacity: 1; }
-    .gt-ov .gt-b { width: 26px; height: 26px; line-height: 26px; font-size: 13px; box-shadow: none; background: rgba(0,0,0,.55); opacity: 1; }
-    .gt-ov .gt-b.gt-nohd { opacity: .5; }
-    .gt-ov .gt-b.ok { background: #1f8f4e; }
-    .gt-ov .gt-b.err { background: #b3261e; }
     #gt-toast {
       position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 2147483647;
       background: rgba(20,20,20,.95); color: #fff; font: 13px/1.4 system-ui, sans-serif; padding: 9px 14px; border-radius: 10px;
@@ -90,6 +84,48 @@
     log('Toast:', msg);
   }
 
+  // ---------- Layout helpers ----------
+  function visible(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  }
+
+  // The right-hand Agent chat column (header "X  Agent", message thumbnails). Never attach UI here.
+  function findChatPanel() {
+    const nodes = Array.from(document.querySelectorAll('button, span, div, p, h1, h2, h3, a, [role="button"]'));
+    for (const el of nodes) {
+      if (isOurs(el) || !visible(el)) continue;
+      if ((el.textContent || '').trim() !== 'Agent') continue;
+      const r = el.getBoundingClientRect();
+      if (r.left < innerWidth * 0.55) continue; // the centered top-bar pill is not on the right
+      let node = el.parentElement, depth = 0;
+      while (node && node !== document.body && depth++ < 10) {
+        const rr = node.getBoundingClientRect();
+        if (rr.top < 120 && rr.bottom > innerHeight * 0.45 &&
+            rr.left > innerWidth * 0.40 && rr.width > 200 && rr.width < innerWidth * 0.6) {
+          return node;
+        }
+        node = node.parentElement;
+      }
+    }
+    return null;
+  }
+
+  function inChatPanel(el, panel) {
+    if (!el) return false;
+    if (panel && panel.contains(el)) return true;
+    const r = el.getBoundingClientRect();
+    const mid = (r.left + r.right) / 2;
+    // Geometric fallback: thumbs in the right column, below the top bar.
+    return mid > innerWidth * 0.62 && r.top > 56;
+  }
+
+  function inLeftStrip(el) {
+    const r = el.getBoundingClientRect();
+    return r.right < innerWidth * 0.18 && r.width < 220;
+  }
+
   // ---------- Media detection ----------
   function visibleArea(el) {
     const r = el.getBoundingClientRect();
@@ -107,18 +143,20 @@
   }
 
   function findMainMedia() {
-    let best = null, bestScore = 0;
+    const panel = findChatPanel();
+    let bestVid = null, bestVidScore = 0, bestImg = null, bestImgScore = 0;
     document.querySelectorAll('video, img').forEach(el => {
-      if (isOurs(el)) return;
+      if (isOurs(el) || inChatPanel(el, panel) || inLeftStrip(el)) return;
       const url = mediaUrl(el);
       if (!url || (url.startsWith('data:') && url.length < 2000)) return;
       const isVid = el.tagName === 'VIDEO';
       const area = visibleArea(el);
       if (area < (isVid ? MIN_AREA_VID : MIN_AREA_IMG)) return;
-      const score = isVid ? area * 1.5 : area; // prefer video over its poster image
-      if (score > bestScore) { best = el; bestScore = score; }
+      if (isVid) {
+        if (area > bestVidScore) { bestVid = el; bestVidScore = area; }
+      } else if (area > bestImgScore) { bestImg = el; bestImgScore = area; }
     });
-    return best;
+    return bestVid || bestImg;
   }
 
   // Resolution + HD gate. min(w,h) >= 720.
@@ -227,12 +265,6 @@
 
   // ---------- Upscale (drives Grok's native action) ----------
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-  function visible(el) {
-    if (!el || !el.isConnected) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
-  }
 
   // Radix-style menus open on pointerdown, so send the full event sequence.
   function realClick(el) {
@@ -344,7 +376,7 @@
     if (btn) flash(btn, cls);
   }
 
-  // ---------- UI: button groups ----------
+  // ---------- UI: a single toolbar pair (never overlaid on media, never in the chat panel) ----------
   function makeGroup(getTarget) {
     const g = document.createElement('span');
     g.className = 'gt-grp';
@@ -377,27 +409,21 @@
     if (!el) {
       dl.classList.add('gt-nohd'); up.classList.add('gt-nohd');
       dl.title = 'Download (no image/video in view)'; up.title = 'Upscale (no video in view)';
-      return;
-    }
-    if (!info.known) {
+    } else if (!info.known) {
       dl.classList.add('gt-nohd');
       dl.title = 'Checking resolution\u2026';
+      if (!isVid) { up.classList.add('gt-nohd'); up.title = 'Upscale only works on videos'; }
+      else { up.classList.remove('gt-nohd'); up.title = 'Upscale video to HD'; }
     } else if (info.hd) {
       dl.classList.remove('gt-nohd');
       dl.title = 'Download (' + info.label + ')';
+      if (!isVid) { up.classList.add('gt-nohd'); up.title = 'Upscale only works on videos'; }
+      else { up.classList.add('gt-nohd'); up.title = 'Already HD (' + info.label + ')'; }
     } else {
       dl.classList.add('gt-nohd');
       dl.title = 'Not HD (' + info.label + ') \u2013 upscale first';
-    }
-    if (!isVid) {
-      up.classList.add('gt-nohd');
-      up.title = 'Upscale only works on videos';
-    } else if (info.known && info.hd) {
-      up.classList.add('gt-nohd');
-      up.title = 'Already HD (' + info.label + ')';
-    } else {
-      up.classList.remove('gt-nohd');
-      up.title = 'Upscale video to HD' + (info.known ? ' (now ' + info.label + ')' : '');
+      if (!isVid) { up.classList.add('gt-nohd'); up.title = 'Upscale only works on videos'; }
+      else { up.classList.remove('gt-nohd'); up.title = 'Upscale video to HD (now ' + info.label + ')'; }
     }
     dl.setAttribute('aria-label', dl.title);
     up.setAttribute('aria-label', up.title);
@@ -417,53 +443,85 @@
     return node;
   }
 
+  // Top-bar "Agent" mode pill (centered). Not the "X  Agent" header of the right chat panel.
+  function findAgentPill() {
+    const panel = findChatPanel();
+    const cx = innerWidth / 2, cy = 28;
+    let best = null, bestD = Infinity;
+    document.querySelectorAll('button, span, div, p, a, [role="tab"], [role="button"], [role="radio"]').forEach(el => {
+      if (isOurs(el) || !visible(el)) return;
+      if ((el.textContent || '').trim() !== 'Agent') return;
+      if (panel && panel.contains(el)) return;
+      const r = el.getBoundingClientRect();
+      // Stay in the top bar, and not in the right chat column.
+      if (r.top > 80 || r.left > innerWidth * 0.62) return;
+      const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
+      if (d < bestD) { best = el; bestD = d; }
+    });
+    if (!best) return null;
+    // Walk up to the actual pill/button so we insert after the control, not inside a text span.
+    let node = best, depth = 0;
+    while (node.parentElement && depth++ < 4) {
+      const p = node.parentElement;
+      if (p === document.body || (panel && panel.contains(p))) break;
+      if (p.matches('button, [role="button"], [role="tab"], [role="radio"], a')) { node = p; continue; }
+      const pr = p.getBoundingClientRect(), nr = node.getBoundingClientRect();
+      if (pr.width < nr.width + 48 && pr.height < nr.height + 24 && pr.top < 80) { node = p; continue; }
+      break;
+    }
+    return node;
+  }
+
   let toolbar = null;
   let placedLogged = '';
+  function placeToolbar(where, anchor) {
+    toolbar.classList.add('gt-inline');
+    if (where === 'zoom') {
+      if (anchor.parentElement) anchor.parentElement.insertBefore(toolbar, anchor);
+    } else if (anchor && anchor.parentElement) {
+      // After the Agent pill. Never into the chat panel.
+      const panel = findChatPanel();
+      if (panel && (panel === anchor.parentElement || panel.contains(anchor.parentElement))) return false;
+      anchor.insertAdjacentElement('afterend', toolbar);
+    } else {
+      return false;
+    }
+    return toolbar.parentElement && !(findChatPanel() || { contains: () => false }).contains(toolbar);
+  }
+
   function ensureToolbar() {
     if (!toolbar) { toolbar = makeGroup(findMainMedia); toolbar.id = 'gt-group'; }
+    // Drop any leftover v2.5 per-media overlays (in case of a hot reload without a full refresh).
+    document.querySelectorAll('.gt-ov, [data-gt-vid]').forEach(n => {
+      if (n.classList && n.classList.contains('gt-ov')) n.remove();
+      else n.removeAttribute('data-gt-vid');
+    });
+
     const zoom = findZoomControl();
-    if (zoom) {
-      if (!(toolbar.isConnected && toolbar.classList.contains('gt-inline'))) {
-        toolbar.classList.add('gt-inline');
-        zoom.parentElement.insertBefore(toolbar, zoom);
-        if (placedLogged !== 'zoom') { placedLogged = 'zoom'; log('Buttons placed next to zoom control'); }
+    const pill = !zoom && findAgentPill();
+    let mode = 'float';
+    if (zoom) mode = 'zoom';
+    else if (pill) mode = 'agent';
+
+    const already = toolbar.isConnected && toolbar.classList.contains('gt-inline') &&
+      ((mode === 'zoom' && zoom && toolbar.nextElementSibling === zoom) ||
+       (mode === 'agent' && pill && toolbar.previousElementSibling === pill));
+    if (!already) {
+      if (mode === 'zoom' || mode === 'agent') {
+        const ok = placeToolbar(mode, mode === 'zoom' ? zoom : pill);
+        if (!ok) mode = 'float';
       }
-    } else if (!toolbar.isConnected || toolbar.classList.contains('gt-inline')) {
-      toolbar.classList.remove('gt-inline');
-      document.body.appendChild(toolbar);
-      if (placedLogged !== 'float') { placedLogged = 'float'; log('Zoom control not found, floating buttons top-right'); }
+      if (mode === 'float') {
+        toolbar.classList.remove('gt-inline');
+        document.body.appendChild(toolbar);
+      }
+      if (placedLogged !== mode) { placedLogged = mode; log('Buttons placed:', mode); }
     }
     applyState(toolbar, toolbar._get());
   }
 
-  // Per-video overlay (agent mode: videos live in cards/canvas nodes with no zoom toolbar).
-  function ensureOverlays() {
-    document.querySelectorAll('video').forEach(v => {
-      if (isOurs(v)) return;
-      const parent = v.parentElement;
-      if (!parent) return;
-      const r = v.getBoundingClientRect();
-      let ov = v._gtOv;
-      const big = r.width * r.height >= MIN_AREA_VID && !!mediaUrl(v);
-      if (!big) { if (ov && ov.isConnected) ov.remove(); return; }
-      if (!ov) { ov = makeGroup(() => v); ov.classList.add('gt-ov'); v._gtOv = ov; v.setAttribute('data-gt-vid', '1'); }
-      if (ov.parentElement !== parent) {
-        if (getComputedStyle(parent).position === 'static') { parent.style.position = 'relative'; parent.setAttribute('data-gt-rel', '1'); }
-        parent.appendChild(ov);
-      }
-      // If the container is larger than the video, line the overlay up with the video's top-right corner.
-      const pr = parent.getBoundingClientRect();
-      const s = (pr.width && parent.offsetWidth) ? pr.width / parent.offsetWidth : 1;
-      const top = Math.max(0, Math.round((r.top - pr.top) / s)) + 8;
-      const right = Math.max(0, Math.round((pr.right - r.right) / s)) + 52;
-      if (ov._top !== top) { ov.style.top = top + 'px'; ov._top = top; }
-      if (ov._right !== right) { ov.style.right = right + 'px'; ov._right = right; }
-      applyState(ov, v);
-    });
-  }
-
   function tick() {
-    try { ensureToolbar(); ensureOverlays(); } catch (e) { log('tick error', e); }
+    try { ensureToolbar(); } catch (e) { log('tick error', e); }
   }
 
   // DOM changes: ignore our own nodes, and re-check at most once per second.
@@ -485,7 +543,7 @@
     }, true));
   document.addEventListener('load', e => { if (e.target instanceof HTMLImageElement && !isOurs(e.target) && !evPending) { evPending = true; setTimeout(() => { evPending = false; tick(); }, 300); } }, true);
 
-  // Cheap safety net for lazy-loaded videos / scrolling / canvas panning.
+  // Cheap safety net for lazy-loaded media / mode switches.
   setInterval(tick, 2500);
   tick();
   log('Loaded v' + VERSION);
