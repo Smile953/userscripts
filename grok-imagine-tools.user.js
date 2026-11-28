@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.1
+// @version      2.2
 // @description  Grok Imagine: download button for the open image/video.
 // @author       Smile953
 // @match        https://grok.com/imagine*
@@ -19,19 +19,19 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.1';
+  const VERSION = '2.2';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
   const style = document.createElement('style');
   style.textContent = `
     #gt-dl-btn {
-      position: fixed; right: 20px; bottom: 20px; z-index: 2147483646;
-      width: 48px; height: 48px; border-radius: 50%; border: none; cursor: pointer;
-      background: rgba(20,20,20,.85); color: #fff; font-size: 22px; line-height: 48px; text-align: center;
+      position: fixed; right: 16px; top: 72px; z-index: 2147483646;
+      width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer;
+      background: rgba(20,20,20,.85); color: #fff; font-size: 17px; line-height: 36px; opacity: .55; text-align: center;
       box-shadow: 0 2px 10px rgba(0,0,0,.4); transition: transform .1s, background .2s;
     }
-    #gt-dl-btn:hover { transform: scale(1.08); background: rgba(40,40,40,.95); }
+    #gt-dl-btn:hover { opacity: 1; transform: scale(1.08); background: rgba(40,40,40,.95); }
     #gt-dl-btn.busy { opacity: .6; cursor: wait; }
     #gt-dl-btn.ok { background: #1f8f4e; }
     #gt-dl-btn.err { background: #b3261e; }
