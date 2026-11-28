@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.0
-// @description  Grok Imagine: download button for the open image/video, auto-confirm delete (+ Delete key), notifications top-left, thumbnails scroll down after a failed generation.
+// @version      2.1
+// @description  Grok Imagine: download button for the open image/video.
 // @author       Smile953
 // @match        https://grok.com/imagine*
 // @match        https://www.grok.com/imagine*
@@ -19,17 +19,12 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.0';
+  const VERSION = '2.1';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
-  // ---------- Notifications top-left ----------
-  const OFFSET = '24px';
   const style = document.createElement('style');
   style.textContent = `
-    [data-sonner-toaster], [data-sonner-toaster][data-y-position], [data-sonner-toaster][data-x-position] {
-      top: ${OFFSET} !important; bottom: auto !important; left: ${OFFSET} !important; right: auto !important; transform: none !important;
-    }
     #gt-dl-btn {
       position: fixed; right: 20px; bottom: 20px; z-index: 2147483646;
       width: 48px; height: 48px; border-radius: 50%; border: none; cursor: pointer;
@@ -42,109 +37,6 @@
     #gt-dl-btn.err { background: #b3261e; }
   `;
   document.head.appendChild(style);
-
-  function moveToastsTopLeft() {
-    document.querySelectorAll('body *').forEach(el => {
-      if (el.dataset.tmMoved || el.children.length > 0) return;
-      if (!(el.textContent || '').includes('Content Moderated')) return;
-      el.dataset.tmMoved = '1';
-      let node = el;
-      while (node && node !== document.body) {
-        const cs = getComputedStyle(node);
-        if (cs.position === 'fixed' || cs.position === 'absolute') {
-          ['top', 'left'].forEach(p => node.style.setProperty(p, OFFSET, 'important'));
-          ['bottom', 'right'].forEach(p => node.style.setProperty(p, 'auto', 'important'));
-          node.style.setProperty('margin-left', '0', 'important');
-          node.style.setProperty('margin-top', '0', 'important');
-          node.style.setProperty('translate', 'none', 'important');
-          node.style.setProperty('transform', 'none', 'important');
-        }
-        if (cs.display.includes('flex')) {
-          node.style.setProperty('align-items', 'flex-start', 'important');
-          node.style.setProperty('justify-content', 'flex-start', 'important');
-        }
-        if (cs.position === 'fixed') break;
-        node = node.parentElement;
-      }
-    });
-  }
-
-  // ---------- Auto-confirm delete + Delete key ----------
-  let lastFired = 0;
-  let isProcessing = false;
-  const confirmShown = () => {
-    const t = document.body.innerText || '';
-    return t.includes('Are you sure you want to delete?') || t.includes('This cannot be undone.');
-  };
-  const isDeleteText = txt => txt === 'delete' || txt === 'delete image' || txt === 'delete video' || txt.startsWith('delete ');
-
-  function autoConfirm() {
-    const now = Date.now();
-    if (isProcessing || now - lastFired < 700 || !confirmShown()) return;
-    const btn = Array.from(document.querySelectorAll('button')).find(b => isDeleteText((b.textContent || '').trim().toLowerCase()));
-    if (btn && btn.offsetParent !== null) {
-      isProcessing = true;
-      lastFired = now;
-      log('Auto-confirm:', btn.textContent.trim());
-      btn.click();
-      setTimeout(() => { isProcessing = false; }, 700);
-    }
-  }
-
-  function triggerDelete() {
-    if (confirmShown()) return;
-    const btn = Array.from(document.querySelectorAll('button, [role="button"]')).find(b => {
-      if (b.offsetParent === null) return false;
-      const txt = (b.textContent || '').trim().toLowerCase();
-      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-      const title = (b.getAttribute('title') || '').toLowerCase();
-      return isDeleteText(txt) || aria.includes('delete') || title.includes('delete');
-    });
-    if (btn) { log('Delete key → click'); btn.click(); }
-    else log('Delete key: no delete button found');
-  }
-
-  const typing = () => {
-    const a = document.activeElement;
-    return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
-  };
-
-  document.addEventListener('keydown', e => {
-    if (e.key !== 'Delete' || typing() || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    e.preventDefault();
-    e.stopPropagation();
-    triggerDelete();
-  }, true);
-
-  // ---------- Thumbnails scroll down on failed generation ----------
-  const FAIL_TEXTS = ['content moderated', 'generation failed', 'failed to generate', 'something went wrong', 'mislukt'];
-  let lastFail = 0;
-
-  function findThumbList() {
-    let best = null, bestCount = 0;
-    document.querySelectorAll('body *').forEach(el => {
-      if (el.scrollHeight <= el.clientHeight + 20) return;
-      if (!/(auto|scroll)/.test(getComputedStyle(el).overflowY)) return;
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.left > window.innerWidth / 3) return;
-      const n = el.querySelectorAll('img, video').length;
-      if (n > bestCount) { best = el; bestCount = n; }
-    });
-    return best;
-  }
-
-  function onFailure() {
-    const now = Date.now();
-    if (now - lastFail < 1500) return;
-    lastFail = now;
-    [150, 600, 1200].forEach(ms => setTimeout(() => {
-      const list = findThumbList();
-      if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
-    }, ms));
-    log('Failed generation → thumbnails scrolled down');
-  }
-
-  const hasFailText = n => (n.nodeType === 1 || n.nodeType === 3) && FAIL_TEXTS.some(t => (n.textContent || '').toLowerCase().includes(t));
 
   // ---------- Download button ----------
   function visibleArea(el) {
@@ -262,15 +154,8 @@
     document.body.appendChild(btn);
   }
 
-  // ---------- Observer ----------
-  new MutationObserver(muts => {
-    setTimeout(autoConfirm, 40);
-    moveToastsTopLeft();
-    ensureButton();
-    for (const m of muts) for (const n of m.addedNodes) if (hasFailText(n)) { onFailure(); return; }
-  }).observe(document.body, { childList: true, subtree: true });
-
-  setInterval(autoConfirm, 350);
+  // Re-add the button if the SPA replaces the body content.
+  new MutationObserver(ensureButton).observe(document.body, { childList: true, subtree: true });
   ensureButton();
   log('Loaded v' + VERSION);
 })();
