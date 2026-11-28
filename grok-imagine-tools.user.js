@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.2
+// @version      2.3
 // @description  Grok Imagine: download button for the open image/video.
 // @author       Smile953
 // @match        https://grok.com/imagine*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.2';
+  const VERSION = '2.3';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
@@ -35,6 +35,10 @@
     #gt-dl-btn.busy { opacity: .6; cursor: wait; }
     #gt-dl-btn.ok { background: #1f8f4e; }
     #gt-dl-btn.err { background: #b3261e; }
+    #gt-dl-btn.gt-inline {
+      position: static; width: 28px; height: 28px; line-height: 28px; font-size: 15px;
+      margin-right: 8px; opacity: .8; box-shadow: none; background: rgba(255,255,255,.08); flex: 0 0 auto;
+    }
   `;
   document.head.appendChild(style);
 
@@ -142,8 +146,18 @@
     });
   }
 
-  function ensureButton() {
-    if (document.getElementById('gt-dl-btn')) return;
+  function findZoomControl() {
+    // The zoom label ("100%") in the top toolbar, next to the - and + buttons.
+    const leaf = Array.from(document.querySelectorAll('span, div, button, p')).find(el =>
+      el.children.length === 0 && /^\d{1,3}%$/.test((el.textContent || '').trim()) && el.offsetParent !== null);
+    if (!leaf) return null;
+    // Walk up to the row that also holds the - / + buttons.
+    let node = leaf.parentElement;
+    while (node && node !== document.body && node.querySelectorAll('button').length < 2) node = node.parentElement;
+    return node && node !== document.body ? node : null;
+  }
+
+  function makeButton() {
     const btn = document.createElement('button');
     btn.id = 'gt-dl-btn';
     btn.type = 'button';
@@ -151,7 +165,26 @@
     btn.setAttribute('aria-label', 'Download image/video');
     btn.textContent = '⬇';
     btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); download(btn); });
+    return btn;
+  }
+
+  let placedLogged = '';
+  function ensureButton() {
+    let btn = document.getElementById('gt-dl-btn');
+    const zoom = findZoomControl();
+    if (zoom) {
+      if (btn && btn.parentElement === zoom.parentElement && btn.nextElementSibling === zoom) return;
+      if (!btn) btn = makeButton();
+      btn.classList.add('gt-inline');
+      zoom.parentElement.insertBefore(btn, zoom);
+      if (placedLogged !== 'zoom') { placedLogged = 'zoom'; log('Button placed next to zoom control'); }
+      return;
+    }
+    if (btn && !btn.classList.contains('gt-inline')) return;
+    if (!btn) btn = makeButton();
+    btn.classList.remove('gt-inline');
     document.body.appendChild(btn);
+    if (placedLogged !== 'float') { placedLogged = 'float'; log('Zoom control not found, floating button top-right'); }
   }
 
   // Re-add the button if the SPA replaces the body content.
