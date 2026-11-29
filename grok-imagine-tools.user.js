@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.6
-// @description  Grok Imagine (incl. agent mode): toolbar download + upscale buttons. Download only when HD (720p+ shortest side); Upscale triggers Grok's native video upscale.
+// @version      2.7
+// @description  Grok Imagine (incl. agent mode): download + upscale in the top bar (next to zoom or the Agent pill). Download only when HD (720p+ shortest side); Upscale triggers Grok's native video upscale.
 // @author       Smile953
 // @match        https://grok.com/imagine*
 // @match        https://www.grok.com/imagine*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.6';
+  const VERSION = '2.7';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
@@ -443,50 +443,100 @@
     return node;
   }
 
-  // Top-bar "Agent" mode pill (centered). Not the "X  Agent" header of the right chat panel.
+  function normText(el) {
+    return (el.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  function inLeftSidebar(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.right < innerWidth * 0.20;
+  }
+
+  // Top-bar "Agent" mode pill (centered). Prefer the pill's own button; never a sidebar or chat-header match.
   function findAgentPill() {
     const panel = findChatPanel();
-    const cx = innerWidth / 2, cy = 28;
+    const cx = innerWidth / 2;
+    const pillSel = 'button, a, [role="button"], [role="tab"], [role="radio"]';
     let best = null, bestD = Infinity;
-    document.querySelectorAll('button, span, div, p, a, [role="tab"], [role="button"], [role="radio"]').forEach(el => {
+    document.querySelectorAll(pillSel + ', span, div, p').forEach(el => {
       if (isOurs(el) || !visible(el)) return;
-      if ((el.textContent || '').trim() !== 'Agent') return;
+      if (normText(el) !== 'Agent') return;
       if (panel && panel.contains(el)) return;
-      const r = el.getBoundingClientRect();
-      // Stay in the top bar, and not in the right chat column.
-      if (r.top > 80 || r.left > innerWidth * 0.62) return;
-      const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
-      if (d < bestD) { best = el; bestD = d; }
+      // Resolve a text/icon child up to the pill button, but never past that button/wrapper.
+      let node = el;
+      if (!el.matches(pillSel)) {
+        let n = el.parentElement, depth = 0;
+        node = null;
+        while (n && depth++ < 3) {
+          if (isOurs(n) || (panel && panel.contains(n))) break;
+          if (n.matches(pillSel)) { node = n; break; }
+          n = n.parentElement;
+        }
+        if (!node) return;
+      }
+      const r = node.getBoundingClientRect();
+      if (r.top > 100 || r.bottom < 0) return;
+      if (inLeftSidebar(node) || inLeftSidebar(node.parentElement)) return;
+      const d = Math.abs(r.left + r.width / 2 - cx);
+      if (d < bestD) { best = node; bestD = d; }
     });
-    if (!best) return null;
-    // Walk up to the actual pill/button so we insert after the control, not inside a text span.
-    let node = best, depth = 0;
-    while (node.parentElement && depth++ < 4) {
-      const p = node.parentElement;
-      if (p === document.body || (panel && panel.contains(p))) break;
-      if (p.matches('button, [role="button"], [role="tab"], [role="radio"], a')) { node = p; continue; }
-      const pr = p.getBoundingClientRect(), nr = node.getBoundingClientRect();
-      if (pr.width < nr.width + 48 && pr.height < nr.height + 24 && pr.top < 80) { node = p; continue; }
-      break;
-    }
-    return node;
+    return best;
+  }
+
+  function clearFloatPos() {
+    toolbar.style.top = '';
+    toolbar.style.left = '';
+  }
+
+  function floatDefault() {
+    toolbar.classList.remove('gt-inline');
+    clearFloatPos();
+    document.body.appendChild(toolbar);
+  }
+
+  function floatByPill(pill) {
+    toolbar.classList.remove('gt-inline');
+    const pr = pill.getBoundingClientRect();
+    const top = Math.max(0, pr.top + (pr.height - 28) / 2);
+    const left = pr.right + 8;
+    toolbar.style.top = top + 'px';
+    toolbar.style.left = left + 'px';
+    document.body.appendChild(toolbar);
+  }
+
+  function placementValid(pill) {
+    if (!toolbar.isConnected || !pill) return false;
+    if (inLeftSidebar(toolbar) || inLeftSidebar(toolbar.parentElement)) return false;
+    const pr = pill.getBoundingClientRect();
+    const tr = toolbar.getBoundingClientRect();
+    if (tr.width <= 0 && tr.height <= 0) return false;
+    const pillCx = pr.left + pr.width / 2;
+    const toolCx = tr.left + tr.width / 2;
+    return tr.top < 100 && Math.abs(toolCx - pillCx) <= 250;
+  }
+
+  function placeAfterPill(pill) {
+    const parent = pill.parentElement;
+    if (!parent) return false;
+    const panel = findChatPanel();
+    if (panel && (panel === parent || panel.contains(parent) || panel.contains(pill))) return false;
+    if (inLeftSidebar(parent) || inLeftSidebar(pill)) return false;
+    toolbar.classList.add('gt-inline');
+    clearFloatPos();
+    pill.insertAdjacentElement('afterend', toolbar);
+    return true;
   }
 
   let toolbar = null;
   let placedLogged = '';
-  function placeToolbar(where, anchor) {
+  function placeZoom(zoom) {
+    const parent = zoom.parentElement;
+    if (!parent || inLeftSidebar(parent)) return false;
     toolbar.classList.add('gt-inline');
-    if (where === 'zoom') {
-      if (anchor.parentElement) anchor.parentElement.insertBefore(toolbar, anchor);
-    } else if (anchor && anchor.parentElement) {
-      // After the Agent pill. Never into the chat panel.
-      const panel = findChatPanel();
-      if (panel && (panel === anchor.parentElement || panel.contains(anchor.parentElement))) return false;
-      anchor.insertAdjacentElement('afterend', toolbar);
-    } else {
-      return false;
-    }
-    return toolbar.parentElement && !(findChatPanel() || { contains: () => false }).contains(toolbar);
+    clearFloatPos();
+    parent.insertBefore(toolbar, zoom);
+    return toolbar.isConnected && toolbar.nextElementSibling === zoom;
   }
 
   function ensureToolbar() {
@@ -500,23 +550,32 @@
     const zoom = findZoomControl();
     const pill = !zoom && findAgentPill();
     let mode = 'float';
-    if (zoom) mode = 'zoom';
-    else if (pill) mode = 'agent';
 
-    const already = toolbar.isConnected && toolbar.classList.contains('gt-inline') &&
-      ((mode === 'zoom' && zoom && toolbar.nextElementSibling === zoom) ||
-       (mode === 'agent' && pill && toolbar.previousElementSibling === pill));
-    if (!already) {
-      if (mode === 'zoom' || mode === 'agent') {
-        const ok = placeToolbar(mode, mode === 'zoom' ? zoom : pill);
-        if (!ok) mode = 'float';
+    if (zoom) {
+      const already = toolbar.isConnected && toolbar.classList.contains('gt-inline') && toolbar.nextElementSibling === zoom;
+      if (!already && !placeZoom(zoom)) {
+        mode = 'float';
+        floatDefault();
+      } else {
+        mode = 'zoom';
       }
-      if (mode === 'float') {
-        toolbar.classList.remove('gt-inline');
-        document.body.appendChild(toolbar);
+    } else if (pill) {
+      const alreadyInline = toolbar.isConnected && toolbar.classList.contains('gt-inline') &&
+        toolbar.previousElementSibling === pill && placementValid(pill);
+      if (alreadyInline) {
+        mode = 'agent-inline';
+      } else if (placeAfterPill(pill) && placementValid(pill)) {
+        mode = 'agent-inline';
+      } else {
+        floatByPill(pill);
+        mode = 'agent-float';
       }
-      if (placedLogged !== mode) { placedLogged = mode; log('Buttons placed:', mode); }
+    } else {
+      floatDefault();
+      mode = 'float';
     }
+
+    if (placedLogged !== mode) { placedLogged = mode; log('Buttons placed:', mode); }
     applyState(toolbar, toolbar._get());
   }
 
@@ -524,14 +583,27 @@
     try { ensureToolbar(); } catch (e) { log('tick error', e); }
   }
 
-  // DOM changes: ignore our own nodes, and re-check at most once per second.
-  let pending = false;
+  // DOM / resize / SPA: ignore our own nodes; throttle, but let a sooner event (e.g. resize) preempt a long wait.
+  let schedTimer = 0, schedAt = 0;
+  function schedule(ms) {
+    const at = Date.now() + ms;
+    if (schedTimer && at >= schedAt) return;
+    clearTimeout(schedTimer);
+    schedAt = at;
+    schedTimer = setTimeout(() => { schedTimer = 0; schedAt = 0; tick(); }, ms);
+  }
   new MutationObserver(muts => {
-    if (pending) return;
     if (muts.every(m => isOurs(m.target) || (Array.from(m.addedNodes).concat(Array.from(m.removedNodes)).every(isOurs)))) return;
-    pending = true;
-    setTimeout(() => { pending = false; tick(); }, 1000);
+    schedule(1000);
   }).observe(document.body, { childList: true, subtree: true });
+
+  // Re-check on resize and SPA navigation (throttled). Fixed-to-pill coords are refreshed on each tick.
+  window.addEventListener('resize', () => schedule(150));
+  window.addEventListener('popstate', () => schedule(200));
+  const _push = history.pushState.bind(history);
+  const _replace = history.replaceState.bind(history);
+  history.pushState = function () { const r = _push(...arguments); schedule(200); return r; };
+  history.replaceState = function () { const r = _replace(...arguments); schedule(200); return r; };
 
   // Media events don't bubble, so listen in the capture phase: resolution/src changes update the HD state.
   let evPending = false;
