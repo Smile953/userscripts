@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.8
-// @description  Grok Imagine (incl. agent mode): download button in the top bar (next to zoom or the Agent pill).
+// @version      2.9
+// @description  Grok Imagine (incl. agent mode): download button in the top bar (next to zoom or the Agent pill). Unlocks selecting/copying text (prompts, chat messages).
 // @author       Smile953
 // @match        https://grok.com/imagine*
 // @match        https://www.grok.com/imagine*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.8';
+  const VERSION = '2.9';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
@@ -51,6 +51,16 @@
       position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 2147483647;
       background: rgba(20,20,20,.95); color: #fff; font: 13px/1.4 system-ui, sans-serif; padding: 9px 14px; border-radius: 10px;
       box-shadow: 0 4px 18px rgba(0,0,0,.5); max-width: 80vw;
+    }
+    p, span, div, li, dd, dt, h1, h2, h3, h4, h5, h6, pre, code, blockquote, label, a, button, [role="textbox"], textarea, input {
+      -webkit-user-select: text !important;
+      -moz-user-select: text !important;
+      user-select: text !important;
+    }
+    img, video, canvas, svg, picture {
+      -webkit-user-select: none !important;
+      -moz-user-select: none !important;
+      user-select: none !important;
     }
   `;
   document.head.appendChild(style);
@@ -423,6 +433,41 @@
       setTimeout(() => { evPending = false; tick(); }, 150);
     }, true));
   document.addEventListener('load', e => { if (e.target instanceof HTMLImageElement && !isOurs(e.target) && !evPending) { evPending = true; setTimeout(() => { evPending = false; tick(); }, 300); } }, true);
+
+  // ---------- Copy unlock: stop site handlers that block selecting/copying text ----------
+  const MEDIA_SEL = 'img, video, canvas, svg, picture';
+  function eventEl(e) {
+    let t = e.target;
+    if (t && t.nodeType !== 1) t = t.parentElement;
+    if (!t && e.composedPath) { const p = e.composedPath()[0]; t = p && p.nodeType === 1 ? p : null; }
+    return t;
+  }
+  function isMediaEvent(e) {
+    const el = eventEl(e);
+    return !!(el && el.closest && el.closest(MEDIA_SEL));
+  }
+  function isEditableEvent(e) {
+    const el = eventEl(e);
+    if (!el) return false;
+    if (el.closest('input, textarea, select')) return true;
+    const ce = el.closest('[contenteditable]');
+    return !!ce && ce.getAttribute('contenteditable') !== 'false';
+  }
+  // Capture on window runs before document/body/element handlers, so they never get the event.
+  // No preventDefault: the browser's own selection/copy action still happens.
+  function passThrough(e) {
+    if (isMediaEvent(e)) return;
+    e.stopImmediatePropagation();
+  }
+  ['copy', 'cut', 'selectstart', 'dragstart', 'contextmenu'].forEach(type =>
+    window.addEventListener(type, passThrough, true));
+  window.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = (e.key || '').toLowerCase();
+    if (k !== 'c' && k !== 'a') return;
+    if (isEditableEvent(e) || isMediaEvent(e)) return;
+    e.stopImmediatePropagation();
+  }, true);
 
   setInterval(tick, 2500);
   tick();
