@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. X Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.6
+// @version      1.7
 // @description  Adds a download button on X videos and images and saves the highest-quality file (page hook + API fallback; images as orig).
 // @author       Community
 // @match        https://x.com/*
@@ -25,7 +25,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.6';
+    const VERSION = '1.7';
     const byMedia = new Map(); // mediaId -> mp4 url
     const byTweet = new Map(); // tweetId -> mp4 url
     const BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
@@ -112,6 +112,8 @@
             const hit = items.find(it => it.tid === tweetId);
             if (hit) return { url: hit.url, tweetId, mediaId: (hit.ids || [])[0] || mediaId };
         }
+        if (mediaId) return null; // never guess another video when we know which media we want
+        if (items.length > 1 && tweetId) return null;
         const first = items[0];
         return { url: first.url, tweetId: first.tid || tweetId, mediaId: (first.ids || [])[0] || mediaId };
     }
@@ -308,43 +310,83 @@
     });
 
     // ---- Find the right MP4 for a <video> ----
+    const MEDIA_RE = /(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|amplify_video|ext_tw_video)\/(\d+)/;
+
     function mediaIdOf(video) {
-        const attrs = [
+        if (!video) return null;
+        const parts = [
             video.getAttribute('poster') || '',
             video.getAttribute('src') || '',
             video.currentSrc || ''
-        ].join(' ');
-        const m = attrs.match(/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|amplify_video|ext_tw_video)\/(\d+)/);
-        return m ? m[1] : null;
+        ];
+        video.querySelectorAll('source').forEach(s => parts.push(s.getAttribute('src') || ''));
+        let m = parts.join(' ').match(MEDIA_RE);
+        if (m) return m[1];
+        // Poster <img> inside this video's own player only (never a wider scope)
+        const player = video.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"]') || video.parentElement;
+        if (player) {
+            const imgs = player.querySelectorAll('img[src*="_thumb"]');
+            for (const im of imgs) {
+                m = (im.getAttribute('src') || '').match(MEDIA_RE);
+                if (m) return m[1];
+            }
+        }
+        return null;
     }
 
-    function tweetIdNear(video) {
-        const ids = [];
-        let node = video;
-        for (let i = 0; i < 25 && node; i++) {
-            const links = node.querySelectorAll ? node.querySelectorAll('a[href*="/status/"]') : [];
-            links.forEach(a => {
-                const m = (a.getAttribute('href') || '').match(/\/status\/(\d+)/);
-                if (m && !ids.includes(m[1])) ids.push(m[1]);
-            });
-            if (node.getAttribute) {
-                const href = node.getAttribute('href') || '';
-                const m = href.match(/\/status\/(\d+)/);
-                if (m && !ids.includes(m[1])) ids.push(m[1]);
+    // Status links that belong to THIS element's own tweet (never another article,
+    // never a quoted tweet unless el itself sits inside the quote).
+    function statusRefs(el) {
+        const re = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/;
+        const article = el.closest ? (el.closest('article') || el.closest('[data-testid="tweet"]')) : null;
+        const refs = [];
+        const add = (a) => {
+            const m = (a.getAttribute('href') || '').match(re);
+            if (m && !refs.some(r => r.id === m[2])) refs.push({ user: m[1], id: m[2], hasTime: !!a.querySelector('time') });
+        };
+        if (article) {
+            const q = el.closest('[role="link"]');
+            const inQuote = !!(q && q !== article && article.contains(q));
+            const belongs = (a) => {
+                const rl = a.closest('[role="link"]');
+                const nested = !!(rl && rl !== article && article.contains(rl));
+                return inQuote ? (nested && q.contains(a)) : !nested;
+            };
+            let node = el;
+            while (node && !refs.length) {
+                const links = node.querySelectorAll ? [...node.querySelectorAll('a[href*="/status/"]')] : [];
+                if (node.matches && node.matches('a[href*="/status/"]')) links.push(node);
+                links.filter(belongs).sort((x, y) => (y.querySelector('time') ? 1 : 0) - (x.querySelector('time') ? 1 : 0)).forEach(add);
+                if (node === article) break;
+                node = node.parentElement;
             }
-            node = node.parentElement;
+            if (inQuote && !refs.length) {
+                // Quote has no link of its own: use the outer tweet id only for API lookup (flagged)
+                const outer = [...article.querySelectorAll('a[href*="/status/"]')].filter(a => !a.closest('[role="link"]'));
+                outer.forEach(add);
+                refs.forEach(r => { r.quoted = true; });
+            }
         }
-        const m = location.pathname.match(/\/status\/(\d+)/);
-        if (m && !ids.includes(m[1])) ids.push(m[1]);
-        return ids;
+        if (!refs.length) {
+            // Not inside any article (photo viewer / video page): the page URL is authoritative
+            const m = location.pathname.match(re);
+            if (m) refs.push({ user: m[1], id: m[2], hasTime: true });
+        }
+        return refs;
+    }
+
+    function tweetIdNear(el) {
+        return statusRefs(el).map(r => r.id);
     }
 
     function urlFor(video) {
         const mid = mediaIdOf(video);
         const tids = tweetIdNear(video);
         if (mid && byMedia.has(mid)) return { url: byMedia.get(mid), tweetId: tids[0] || mid, mediaId: mid };
-        for (const tid of tids) {
-            if (byTweet.has(tid)) return { url: byTweet.get(tid), tweetId: tid, mediaId: mid };
+        const refs = statusRefs(video);
+        for (const r of refs) {
+            if (r.quoted) continue;
+            if (byTweet.has(r.id)) return { url: byTweet.get(r.id), tweetId: r.id, mediaId: mid };
         }
         const src = video.currentSrc || video.src || '';
         if (src.startsWith('https://video.twimg.com') && src.includes('.mp4')) {
@@ -567,19 +609,13 @@
         setTimeout(() => URL.revokeObjectURL(href), 5000);
     }
 
-    function userFor(video, tweetId) {
-        const re = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/;
-        let node = video;
-        for (let i = 0; i < 25 && node; i++, node = node.parentElement) {
-            const links = node.querySelectorAll ? node.querySelectorAll('a[href*="/status/"]') : [];
-            for (const a of links) {
-                const m = (a.getAttribute('href') || '').match(re);
-                if (m && (!tweetId || m[2] === String(tweetId))) return m[1];
-            }
-        }
-        const m = location.pathname.match(re);
-        if (m) return m[1];
-        return 'unknown';
+    function userFor(el, tweetId) {
+        const refs = statusRefs(el);
+        const hit = refs.find(r => !tweetId || r.id === String(tweetId));
+        if (hit) return hit.user;
+        const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/);
+        if (m && (!tweetId || m[2] === String(tweetId))) return m[1];
+        return refs[0] ? refs[0].user : 'unknown';
     }
 
     function fileName(info, video) {
@@ -615,15 +651,18 @@
     // ---- 5. Button on each video ----
     function addButtons() {
         document.querySelectorAll('video').forEach(video => {
-            if (video.dataset.xvid) return;
             const host = video.parentElement;
             if (!host) return;
+            // One button per host; X recycles nodes, so key on the host, not on the video.
+            if (host.querySelector(':scope > button[data-xvid-vid-btn]')) return;
             video.dataset.xvid = '1';
             if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
 
             const btn = document.createElement('button');
+            btn.type = 'button';
             btn.textContent = '⬇';
             btn.title = 'Download video';
+            btn.setAttribute('data-xvid-vid-btn', '1');
             Object.assign(btn.style, {
                 position: 'absolute', top: '8px', right: '8px', zIndex: 50,
                 width: '34px', height: '34px', borderRadius: '9999px', border: 'none',
@@ -640,12 +679,19 @@
                 btn.textContent = '…';
                 const go = async () => {
                     try {
-                        let info = urlFor(video);
-                        if (!info) info = await resolveUrl(video);
-                        if (!info) { flash(btn, '?'); return; }
-                        await download(btn, info, video);
+                        // Resolve everything NOW from the video that lives next to this button
+                        const cur = (btn.parentElement && btn.parentElement.querySelector('video')) || null;
+                        if (!cur) { console.log('[XDL] No video next to button'); flash(btn, '?'); return; }
+                        const tweetIds = tweetIdNear(cur);
+                        const mediaId = mediaIdOf(cur);
+                        let info = urlFor(cur);
+                        console.log('[XDL] click video tweetId(s):', tweetIds, 'mediaId:', mediaId, 'cached:', info ? info.url : null);
+                        if (!info) info = await resolveUrl(cur);
+                        if (!info) { console.log('[XDL] unresolved'); flash(btn, '?'); return; }
+                        console.log('[XDL] resolved tweetId:', info.tweetId, 'mediaId:', info.mediaId || mediaId, 'url:', info.url);
+                        await download(btn, info, cur);
                     } catch (err) {
-                        console.log('[XVid] Click handler error', err);
+                        console.log('[XDL] Click handler error', err);
                         flash(btn, '✗');
                     } finally {
                         delete btn.dataset.busy;
