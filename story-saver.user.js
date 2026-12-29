@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.4
+// @version      1.5
 // @description  Makes story text copyable on FurAffinity and Gay Kinky Stories, saves stories as <Title>.docx in E:\Luc-Data\Bonus\Stories\sort and opens Narration.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
@@ -33,7 +33,6 @@
   const warn = (...a) => console.warn(TAG, ...a);
   const BTN_ID = 'storysaver-btn';
   const SERIES_BTN_ID = 'storysaver-series-btn';
-  // The local watcher recognizes this marker, removes it, moves the file to Stories\sort and opens Narration.
 
   const HOST = location.hostname.replace(/^www\./, '');
   const SITE = /(^|\.)furaffinity\.net$/.test(HOST) ? 'fa'
@@ -530,10 +529,9 @@
   }
 
   async function saveBlob(blob, filename) {
-    // Save flat: Tampermonkey's default and native download modes ignore subfolders.
-    const dot = filename.lastIndexOf('.');
-    const ext = filename.slice(dot + 1).toLowerCase();
-    const name = filename.slice(0, dot) + '.__StorySaver__.' + ext;
+    // Save flat into the browser's default download folder; Narration picks it up from there.
+    const ext = filename.slice(filename.lastIndexOf('.') + 1).toLowerCase();
+    const name = filename;
     let result;
     // DOCX is not on Tampermonkey's default whitelist, so download it directly.
     if (ext !== 'docx' && typeof GM_download === 'function') {
@@ -554,7 +552,7 @@
       }
     }
     if (!result) result = saveAnchor(blob, name);
-    log('download started for', filename, '-> expected in E:\\Luc-Data\\Bonus\\Stories\\sort; the local watcher opens Narration');
+    log('download started for', filename, '(default browser download folder)');
     return result;
   }
 
