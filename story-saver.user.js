@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.3
-// @description  Makes story text copyable on FurAffinity and Gay Kinky Stories and saves stories as <Title>.docx (Downloads\stories -> E:\Luc-Data\Bonus\Stories\sort) for Narration.
+// @version      1.4
+// @description  Makes story text copyable on FurAffinity and Gay Kinky Stories, saves stories as <Title>.docx in E:\Luc-Data\Bonus\Stories\sort and opens Narration.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
 // @match        https://furaffinity.net/view/*
@@ -33,7 +33,7 @@
   const warn = (...a) => console.warn(TAG, ...a);
   const BTN_ID = 'storysaver-btn';
   const SERIES_BTN_ID = 'storysaver-series-btn';
-  const SAVE_DIR = 'stories/'; // Downloads\stories is a junction to E:\Luc-Data\Bonus\Stories\sort
+  // The local watcher recognizes this marker, removes it, moves the file to Stories\sort and opens Narration.
 
   const HOST = location.hostname.replace(/^www\./, '');
   const SITE = /(^|\.)furaffinity\.net$/.test(HOST) ? 'fa'
@@ -518,9 +518,25 @@
     });
   }
 
+  function saveAnchor(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    log('saved via anchor download:', name);
+    return 'anchor';
+  }
+
   async function saveBlob(blob, filename) {
-    const name = SAVE_DIR + filename;
-    if (typeof GM_download === 'function') {
+    // Save flat: Tampermonkey's default and native download modes ignore subfolders.
+    const dot = filename.lastIndexOf('.');
+    const ext = filename.slice(dot + 1).toLowerCase();
+    const name = filename.slice(0, dot) + '.__StorySaver__.' + ext;
+    let result;
+    // DOCX is not on Tampermonkey's default whitelist, so download it directly.
+    if (ext !== 'docx' && typeof GM_download === 'function') {
       try {
         const url = await blobToDataUrl(blob);
         await new Promise((resolve, reject) => {
@@ -532,19 +548,14 @@
           });
         });
         log('saved via GM_download:', name);
-        return 'gm';
+        result = 'gm';
       } catch (e) {
         warn('GM_download failed, falling back to anchor download:', e);
       }
     }
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-    log('saved via anchor download:', filename, '(may land in Downloads root instead of stories)');
-    return 'anchor';
+    if (!result) result = saveAnchor(blob, name);
+    log('download started for', filename, '-> expected in E:\\Luc-Data\\Bonus\\Stories\\sort; the local watcher opens Narration');
+    return result;
   }
 
   // ---------------------------------------------------------------- copy unlock
