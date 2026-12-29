@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  Makes story text copyable on FurAffinity and Gay Kinky Stories and saves stories as <Title>.docx (Downloads\stories -> E:\Luc-Data\Bonus\Stories\sort) for Narration.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
@@ -877,7 +877,17 @@
     }
   }
 
+  function installFloatCss() {
+    if (document.getElementById('storysaver-float-css')) return;
+    const st = document.createElement('style');
+    st.id = 'storysaver-float-css';
+    st.textContent = '.storysaver-wrap{position:fixed !important;right:20px !important;bottom:20px !important;top:auto !important;left:auto !important;z-index:2147483646 !important;display:flex !important;flex-direction:column !important;gap:6px !important;margin:0 !important;transform:none !important;text-align:right !important;}' +
+      '.storysaver-wrap .storysaver-btn{box-shadow:0 2px 10px rgba(0,0,0,.45) !important;}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+
   function start() {
+    installFloatCss();
     installCopyUnlock();
     ensureButtons();
     const mo = new MutationObserver(() => {
