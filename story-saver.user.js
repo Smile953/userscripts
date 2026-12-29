@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.6
+// @version      1.7
 // @description  Makes story text copyable on FurAffinity and Gay Kinky Stories, saves stories as <Title>.docx, and sorts Gay Kinky Stories search results newest first.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
@@ -253,6 +253,8 @@
       '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
       '<dc:title>' + xmlEsc(story.title) + '</dc:title>' +
       '<dc:creator>' + xmlEsc(story.author || '') + '</dc:creator>' +
+      // Description (Explorer: Comments/Subject) holds the artist and source URL; kept out of the body so Narration doesn't read it aloud.
+      '<dc:description>' + xmlEsc('Artist: ' + (story.author || 'unknown') + '\nURL: ' + (story.url || location.href)) + '</dc:description>' +
       '<cp:lastModifiedBy>' + xmlEsc(story.author || '') + '</cp:lastModifiedBy>' +
       '<dcterms:created xsi:type="dcterms:W3CDTF">' + now + '</dcterms:created>' +
       '<dcterms:modified xsi:type="dcterms:W3CDTF">' + now + '</dcterms:modified>' +
