@@ -1,15 +1,15 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.5
-// @description  Makes story text copyable on FurAffinity and Gay Kinky Stories, saves stories as <Title>.docx in E:\Luc-Data\Bonus\Stories\sort and opens Narration.
+// @version      1.6
+// @description  Makes story text copyable on FurAffinity and Gay Kinky Stories, saves stories as <Title>.docx, and sorts Gay Kinky Stories search results newest first.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
 // @match        https://furaffinity.net/view/*
-// @match        https://www.gaykinkystories.com/story/show/*
-// @match        https://gaykinkystories.com/story/show/*
-// @match        https://www.gaykinkystories.net/story/show/*
-// @match        https://gaykinkystories.net/story/show/*
+// @match        https://www.gaykinkystories.com/*
+// @match        https://gaykinkystories.com/*
+// @match        https://www.gaykinkystories.net/*
+// @match        https://gaykinkystories.net/*
 // @grant        GM_download
 // @grant        GM_xmlhttpRequest
 // @connect      d.furaffinity.net
@@ -917,14 +917,83 @@
     (document.head || document.documentElement).appendChild(st);
   }
 
+  // ---------------------------------------------------------------- GKS search sorting
+  const GKS_STORY_LISTS = /^\/(?:story\/(?:search|index)|author\/show\/[^/]+)\/?$/;
+  const GKS_SERIES_LISTS = /^\/(?:series\/(?:index|listCommunitySeries)|user\/listSeries\/[^/]+)\/?$/;
+  const GKS_SORT_GUARD = 'storysaver-sort-redirect';
+  let lastGksSortUrl = null;
+  let lastGksSortRedirect = null;
+
+  function autoSortGks() {
+    if (SITE !== 'gks') return false;
+    const current = location.origin + location.pathname + location.search;
+    if (current === lastGksSortUrl) return false;
+    lastGksSortUrl = current;
+
+    const url = new URL(location.href);
+    const sort = GKS_STORY_LISTS.test(url.pathname) ? 'publishDate'
+      : GKS_SERIES_LISTS.test(url.pathname) ? 'lastChapterUpdated' : null;
+    if (!sort) return false;
+    const params = url.searchParams;
+
+    let previous = lastGksSortRedirect;
+    try {
+      previous = JSON.parse(sessionStorage.getItem(GKS_SORT_GUARD) || 'null') || previous;
+    } catch (_) {}
+
+    // Respect any sorting the user selected explicitly.
+    if (params.has('sort') || params.has('order')) {
+      lastGksSortRedirect = null;
+      try { sessionStorage.removeItem(GKS_SORT_GUARD); } catch (_) {}
+      return false;
+    }
+    if (/^\/story\/search\/?$/.test(url.pathname) &&
+        !(params.get('searchTerm') || '').trim() && !(params.get('tagList') || '').trim()) return false;
+
+    // Stop if the server or the site drops the sorting parameters.
+    if (previous && previous.url === current && Date.now() - previous.at < 10000) {
+      warn('Skipping repeated sort redirect for', current);
+      return false;
+    }
+
+    url.searchParams.set('sort', sort);
+    url.searchParams.set('order', 'desc');
+    lastGksSortRedirect = { url: current, at: Date.now() };
+    try { sessionStorage.setItem(GKS_SORT_GUARD, JSON.stringify(lastGksSortRedirect)); } catch (_) {}
+    log('Sorting newest first:', url.href);
+    location.replace(url.href);
+    return true;
+  }
+
+  let storyFeaturesStarted = false;
+
   function start() {
+    if (SITE === 'gks') {
+      const redirecting = autoSortGks();
+      const check = () => {
+        try {
+          if (autoSortGks()) return;
+          if (!storyFeaturesStarted && /^\/story\/show\//.test(location.pathname)) startStoryFeatures();
+        } catch (e) { warn(e); }
+      };
+      for (const type of ['popstate', 'hashchange', 'pageshow']) window.addEventListener(type, check);
+      if (window.navigation) window.navigation.addEventListener('currententrychange', check);
+      setInterval(() => { if (!document.hidden) check(); }, 1000);
+      document.addEventListener('visibilitychange', check);
+      if (redirecting || !/^\/story\/show\//.test(location.pathname)) return;
+    }
+    startStoryFeatures();
+  }
+
+  function startStoryFeatures() {
+    storyFeaturesStarted = true;
     installFloatCss();
     installCopyUnlock();
     ensureButtons();
     const mo = new MutationObserver(() => {
       if (scheduled) return;
       scheduled = true;
-      setTimeout(() => { scheduled = false; try { ensureButtons(); } catch (e) { warn(e); } }, 400);
+      setTimeout(() => { scheduled = false; try { autoSortGks(); ensureButtons(); } catch (e) { warn(e); } }, 400);
     });
     mo.observe(document.documentElement, { childList: true, subtree: true });
   }
