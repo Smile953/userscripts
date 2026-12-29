@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Grok Imagine Tools
 // @namespace    https://github.com/Smile953/userscripts
-// @version      2.9
+// @version      2.10
 // @description  Grok Imagine (incl. agent mode): download button in the top bar (next to zoom or the Agent pill). Unlocks selecting/copying text (prompts, chat messages).
 // @author       Smile953
 // @match        https://grok.com/imagine*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.9';
+  const VERSION = '2.10';
   const TAG = '[GrokTools]';
   const log = (...a) => console.log(TAG, ...a);
 
@@ -65,7 +65,10 @@
   `;
   document.head.appendChild(style);
 
-  const isOurs = n => !!(n && (n.nodeType === 1 ? n : n.parentElement) && (n.nodeType === 1 ? n : n.parentElement).closest(OWN));
+  const isOurs = n => {
+    const el = n && (n.nodeType === 1 ? n : n.parentElement);
+    return !!(el && el.closest(OWN));
+  };
 
   let toastTimer = 0;
   function toast(msg) {
@@ -92,8 +95,8 @@
   function findChatPanel() {
     const nodes = Array.from(document.querySelectorAll('button, span, div, p, h1, h2, h3, a, [role="button"]'));
     for (const el of nodes) {
-      if (isOurs(el) || !visible(el)) continue;
-      if ((el.textContent || '').trim() !== 'Agent') continue;
+      // Check text first to avoid layout and style reads for unrelated elements.
+      if ((el.textContent || '').trim() !== 'Agent' || isOurs(el) || !visible(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.left < innerWidth * 0.55) continue; // the centered top-bar pill is not on the right
       let node = el.parentElement, depth = 0;
@@ -109,23 +112,20 @@
     return null;
   }
 
-  function inChatPanel(el, panel) {
+  function inChatPanel(el, panel, r = el && el.getBoundingClientRect()) {
     if (!el) return false;
     if (panel && panel.contains(el)) return true;
-    const r = el.getBoundingClientRect();
     const mid = (r.left + r.right) / 2;
     // Geometric fallback: thumbs in the right column, below the top bar.
     return mid > innerWidth * 0.62 && r.top > 56;
   }
 
-  function inLeftStrip(el) {
-    const r = el.getBoundingClientRect();
+  function inLeftStrip(el, r = el.getBoundingClientRect()) {
     return r.right < innerWidth * 0.18 && r.width < 220;
   }
 
   // ---------- Media detection ----------
-  function visibleArea(el) {
-    const r = el.getBoundingClientRect();
+  function visibleArea(el, r = el.getBoundingClientRect()) {
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
     const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
     return w * h;
@@ -143,11 +143,13 @@
     const panel = findChatPanel();
     let bestVid = null, bestVidScore = 0, bestImg = null, bestImgScore = 0;
     document.querySelectorAll('video, img').forEach(el => {
-      if (isOurs(el) || inChatPanel(el, panel) || inLeftStrip(el)) return;
+      if (isOurs(el)) return;
       const url = mediaUrl(el);
       if (!url || (url.startsWith('data:') && url.length < 2000)) return;
+      const r = el.getBoundingClientRect();
+      if (inChatPanel(el, panel, r) || inLeftStrip(el, r)) return;
       const isVid = el.tagName === 'VIDEO';
-      const area = visibleArea(el);
+      const area = visibleArea(el, r);
       if (area < (isVid ? MIN_AREA_VID : MIN_AREA_IMG)) return;
       if (isVid) {
         if (area > bestVidScore) { bestVid = el; bestVidScore = area; }
@@ -256,8 +258,12 @@
     let node = leaf.parentElement;
     const realButtons = n => Array.from(n.querySelectorAll('button')).filter(b => !isOurs(b)).length;
     let depth = 0;
-    while (node && node !== document.body && realButtons(node) < 2 && depth++ < 4) node = node.parentElement;
-    if (!node || node === document.body || realButtons(node) < 2 || realButtons(node) > 6) return null;
+    let count = node ? realButtons(node) : 0;
+    while (node && node !== document.body && count < 2 && depth++ < 4) {
+      node = node.parentElement;
+      if (node) count = realButtons(node);
+    }
+    if (!node || node === document.body || count < 2 || count > 6) return null;
     return node;
   }
 
@@ -272,14 +278,12 @@
   }
 
   // Top-bar "Agent" mode pill (centered). Prefer the pill's own button; never a sidebar or chat-header match.
-  function findAgentPill() {
-    const panel = findChatPanel();
+  function findAgentPill(panel = findChatPanel()) {
     const cx = innerWidth / 2;
     const pillSel = 'button, a, [role="button"], [role="tab"], [role="radio"]';
     let best = null, bestD = Infinity;
     document.querySelectorAll(pillSel + ', span, div, p').forEach(el => {
-      if (isOurs(el) || !visible(el)) return;
-      if (normText(el) !== 'Agent') return;
+      if (normText(el) !== 'Agent' || isOurs(el) || !visible(el)) return;
       if (panel && panel.contains(el)) return;
       // Resolve a text/icon child up to the pill button, but never past that button/wrapper.
       let node = el;
@@ -302,6 +306,17 @@
     return best;
   }
 
+  // Clean up elements left by older versions once at startup.
+  (function removeLegacyElements() {
+    // Drop any leftover v2.5 per-media overlays (in case of a hot reload without a full refresh).
+    document.querySelectorAll('.gt-ov, [data-gt-vid]').forEach(n => {
+      if (n.classList && n.classList.contains('gt-ov')) n.remove();
+      else n.removeAttribute('data-gt-vid');
+    });
+    // Drop the v2.5–2.7 upscale button if a hot reload left one behind.
+    document.querySelectorAll('.gt-up, .gt-grp').forEach(n => { if (n.id !== 'gt-group') n.remove(); });
+  })();
+
   let toolbar = null;
   let placedLogged = '';
 
@@ -310,10 +325,15 @@
     toolbar.style.left = '';
   }
 
+  // Avoid removing and reinserting an already floating button on every pass.
+  function attachFloating() {
+    if (toolbar.parentElement !== document.body) document.body.appendChild(toolbar);
+  }
+
   function floatDefault() {
     toolbar.classList.remove('gt-inline');
     clearFloatPos();
-    document.body.appendChild(toolbar);
+    attachFloating();
   }
 
   function floatByPill(pill) {
@@ -323,7 +343,7 @@
     const left = pr.right + 8;
     toolbar.style.top = top + 'px';
     toolbar.style.left = left + 'px';
-    document.body.appendChild(toolbar);
+    attachFloating();
   }
 
   function placementValid(pill) {
@@ -337,10 +357,9 @@
     return tr.top < 100 && Math.abs(toolCx - pillCx) <= 250;
   }
 
-  function placeAfterPill(pill) {
+  function placeAfterPill(pill, panel) {
     const parent = pill.parentElement;
     if (!parent) return false;
-    const panel = findChatPanel();
     if (panel && (panel === parent || panel.contains(parent) || panel.contains(pill))) return false;
     if (inLeftSidebar(parent) || inLeftSidebar(pill)) return false;
     toolbar.classList.add('gt-inline');
@@ -360,16 +379,10 @@
 
   function ensureToolbar() {
     if (!toolbar) toolbar = makeButton();
-    // Drop any leftover v2.5 per-media overlays (in case of a hot reload without a full refresh).
-    document.querySelectorAll('.gt-ov, [data-gt-vid]').forEach(n => {
-      if (n.classList && n.classList.contains('gt-ov')) n.remove();
-      else n.removeAttribute('data-gt-vid');
-    });
-    // Drop the v2.5–2.7 upscale button if a hot reload left one behind.
-    document.querySelectorAll('.gt-up, .gt-grp').forEach(n => { if (n.id !== 'gt-group') n.remove(); });
 
     const zoom = findZoomControl();
-    const pill = !zoom && findAgentPill();
+    const panel = zoom ? null : findChatPanel();
+    const pill = !zoom && findAgentPill(panel);
     let mode = 'float';
 
     if (zoom) {
@@ -385,7 +398,7 @@
         toolbar.previousElementSibling === pill && placementValid(pill);
       if (alreadyInline) {
         mode = 'agent-inline';
-      } else if (placeAfterPill(pill) && placementValid(pill)) {
+      } else if (placeAfterPill(pill, panel) && placementValid(pill)) {
         mode = 'agent-inline';
       } else {
         floatByPill(pill);
@@ -425,14 +438,14 @@
   history.replaceState = function () { const r = _replace(...arguments); schedule(200); return r; };
 
   // Media events don't bubble, so listen in the capture phase (lazy-loaded src / new media).
-  let evPending = false;
-  ['loadedmetadata', 'loadeddata', 'resize', 'emptied', 'durationchange'].forEach(ev =>
-    document.addEventListener(ev, e => {
-      if (!(e.target instanceof HTMLVideoElement) || isOurs(e.target) || evPending) return;
-      evPending = true;
-      setTimeout(() => { evPending = false; tick(); }, 150);
-    }, true));
-  document.addEventListener('load', e => { if (e.target instanceof HTMLImageElement && !isOurs(e.target) && !evPending) { evPending = true; setTimeout(() => { evPending = false; tick(); }, 300); } }, true);
+  function onMediaEvent(delay) {
+    return type => document.addEventListener(type, e => {
+      const matches = type === 'load' ? e.target instanceof HTMLImageElement : e.target instanceof HTMLVideoElement;
+      if (matches && !isOurs(e.target)) schedule(delay);
+    }, true);
+  }
+  ['loadedmetadata', 'loadeddata', 'resize', 'emptied', 'durationchange'].forEach(onMediaEvent(150));
+  onMediaEvent(300)('load');
 
   // ---------- Copy unlock: stop site handlers that block selecting/copying text ----------
   const MEDIA_SEL = 'img, video, canvas, svg, picture';

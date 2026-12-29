@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Civitai Image Saver
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  Adds a save button on Civitai (.com & .red) that downloads images as JPG with model, LoRA, tags, and generation metadata matching ComfyUI.
 // @author       Ficot184
 // @match        https://civitai.com/*
@@ -432,9 +432,8 @@
     }
 
     const versionCache = new Map();
-    async function modelVersionInfo(versionId) {
-        if (!versionId) return null;
-        if (versionCache.has(versionId)) return versionCache.get(versionId);
+    const failedVersions = new Set();
+    async function loadModelVersion(versionId) {
         let info = null;
         try {
             let d;
@@ -451,8 +450,19 @@
         } catch (e) {
             warn('model version lookup failed', versionId, e.message);
         }
-        versionCache.set(versionId, info);
         return info;
+    }
+
+    function modelVersionInfo(versionId) {
+        if (!versionId) return Promise.resolve(null);
+        if (versionCache.has(versionId)) return versionCache.get(versionId);
+        // Share in-flight requests and retry failed lookups only on a later save.
+        const pending = loadModelVersion(versionId).then(info => {
+            if (!info) failedVersions.add(versionId);
+            return info;
+        });
+        versionCache.set(versionId, pending);
+        return pending;
     }
 
     // ------------------------------------------------------------------
@@ -507,16 +517,29 @@
         const promptRaw = src.prompt ?? g.prompt ?? '';
         const negative = src.negativePrompt ?? src['Negative prompt'] ?? g.negativePrompt ?? '';
 
-        const resources = []
-            .concat(Array.isArray(src.resources) ? src.resources : [])
-            .concat(Array.isArray(g.resources) ? g.resources : []);
-        const civ = []
-            .concat(Array.isArray(src.civitaiResources) ? src.civitaiResources : [])
-            .concat(Array.isArray(g.civitaiResources) ? g.civitaiResources : []);
+        for (const id of failedVersions) versionCache.delete(id);
+        failedVersions.clear();
+        const combine = key => (Array.isArray(src[key]) ? src[key] : []).concat(Array.isArray(g[key]) ? g[key] : []);
+        const resources = combine('resources');
+        const civ = combine('civitaiResources');
 
         // checkpoint: prefer the real file name, like ComfyUI stores it
         let checkpoint = '';
         const ckptRes = civ.find(r => r && /checkpoint/i.test(r.type || '') && r.modelVersionId);
+        const isCivitaiLora = r => r && /lora|lycoris/i.test(r.type || '');
+
+        // Fetch independent model versions together; consume them below in the original order.
+        const versionIds = new Set();
+        if (ckptRes) versionIds.add(ckptRes.modelVersionId);
+        for (const r of civ) {
+            if (isCivitaiLora(r) && r.modelVersionId) versionIds.add(r.modelVersionId);
+        }
+        const versions = versionIds.values();
+        await Promise.all(Array.from({ length: Math.min(4, versionIds.size) }, async () => {
+            for (let next = versions.next(); !next.done; next = versions.next()) {
+                await modelVersionInfo(next.value);
+            }
+        }));
         if (ckptRes) {
             const info = await modelVersionInfo(ckptRes.modelVersionId);
             if (info && info.file) checkpoint = info.file;
@@ -552,7 +575,7 @@
             if (r.name) addLora(r.name, num(r.weight ?? r.strength), null);
         }
         for (const r of civ) {
-            if (!r || !/lora|lycoris/i.test(r.type || '')) continue;
+            if (!isCivitaiLora(r)) continue;
             const info = r.modelVersionId ? await modelVersionInfo(r.modelVersionId) : null;
             const name = (info && (info.file || info.model)) || r.modelName || r.name;
             if (name) addLora(name, num(r.weight ?? r.strength), null);
@@ -648,10 +671,13 @@
         const item = await fetchImageRecord(id);
         if (item.type && item.type !== 'image') throw new Error('Not an image (' + item.type + ')');
         if (!item.url) throw new Error('No image URL');
-        const gen = unwrapMeta(item.meta) ? null : await fetchGenerationData(id);
         const url = originalUrl(item.url);
         log('image url', url);
-        const bytes = await downloadBytes(url);
+        // These requests are independent; fetchGenerationData handles its own errors.
+        const [gen, bytes] = await Promise.all([
+            unwrapMeta(item.meta) ? Promise.resolve(null) : fetchGenerationData(id),
+            downloadBytes(url)
+        ]);
         const img = await decodeImage(bytes);
         const w = img.naturalWidth, h = img.naturalHeight;
         let jpeg;
@@ -726,8 +752,7 @@
         b.dataset.csaveId = String(id);
         b.title = 'Save JPG with model, LoRA and tags';
         b.textContent = label;
-        b.addEventListener('pointerdown', e => e.stopPropagation(), true);
-        b.addEventListener('mousedown', e => e.stopPropagation(), true);
+        ['pointerdown', 'mousedown'].forEach(type => b.addEventListener(type, e => e.stopPropagation(), true));
         b.addEventListener('click', async e => {
             e.preventDefault();
             e.stopPropagation();
@@ -744,7 +769,11 @@
                 b.textContent = '\u2717';
                 b.title = 'Save failed: ' + (err && err.message || err);
             }
-            setTimeout(() => { b.textContent = old; delete b.dataset.busy; }, 1800);
+            setTimeout(() => {
+                b.textContent = old;
+                b.title = 'Save JPG with model, LoRA and tags';
+                delete b.dataset.busy;
+            }, 1800);
         }, true);
         return b;
     }
@@ -839,7 +868,7 @@
     }, 700);
     window.addEventListener('popstate', schedule);
     schedule();
-    log('loaded v1.0');
+    log('loaded v1.1');
 
     // For local verification in Node only.
     if (typeof module !== 'undefined' && module.exports) {

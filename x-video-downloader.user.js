@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. X Video Downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.7
+// @version      1.8
 // @description  Adds a download button on X videos and images and saves the highest-quality file (page hook + API fallback; images as orig).
 // @author       Community
 // @match        https://x.com/*
@@ -25,7 +25,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.7';
+    const VERSION = '1.8';
     const byMedia = new Map(); // mediaId -> mp4 url
     const byTweet = new Map(); // tweetId -> mp4 url
     const BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
@@ -93,12 +93,14 @@
         let added = 0;
         for (const it of items) {
             for (const id of it.ids || []) {
-                if (id && !byMedia.has(id)) { byMedia.set(id, it.url); added++; }
-                else if (id) byMedia.set(id, it.url);
+                if (id) {
+                    if (!byMedia.has(id)) added++;
+                    byMedia.set(id, it.url);
+                }
             }
             if (it.tid) byTweet.set(it.tid, it.url);
         }
-        console.log('[XVid] Ingested', items.length, 'item(s) from', source, '- known media:', byMedia.size, [...byMedia.keys()]);
+        if (items.length) console.log('[XVid] Ingested', items.length, 'item(s) from', source, '- known media:', byMedia.size);
         return added;
     }
 
@@ -177,11 +179,9 @@
             } catch (e) {}
         }
 
-        function wrapFetch() {
-            const orig = window.fetch;
-            if (!orig || orig.__xvid) return;
-            const hooked = function () {
-                const p = orig.apply(this, arguments);
+        function makeFetchWrapper(inner) {
+            const wrapped = function () {
+                const p = inner.apply(this, arguments);
                 try {
                     const req = arguments[0];
                     const url = String((req && req.url) || req || '');
@@ -194,7 +194,14 @@
                 } catch (e) {}
                 return p;
             };
-            hooked.__xvid = true;
+            wrapped.__xvid = true;
+            return wrapped;
+        }
+
+        function wrapFetch() {
+            const orig = window.fetch;
+            if (!orig || orig.__xvid) return;
+            const hooked = makeFetchWrapper(orig);
             try {
                 let current = hooked;
                 Object.defineProperty(window, 'fetch', {
@@ -204,23 +211,7 @@
                     set(v) {
                         if (v && v.__xvid) { current = v; return; }
                         // X replaced fetch — wrap the new implementation too
-                        const inner = v;
-                        const rehook = function () {
-                            const p = inner.apply(this, arguments);
-                            try {
-                                const req = arguments[0];
-                                const url = String((req && req.url) || req || '');
-                                p.then(r => {
-                                    const ct = (r.headers && r.headers.get('content-type')) || '';
-                                    if (ct.includes('json') || /graphql|tweet-result|TweetResult/i.test(url)) {
-                                        r.clone().text().then(t => handle(t, 'fetch')).catch(() => {});
-                                    }
-                                }).catch(() => {});
-                            } catch (e) {}
-                            return p;
-                        };
-                        rehook.__xvid = true;
-                        current = rehook;
+                        current = makeFetchWrapper(v);
                         console.log('[XVid] Re-wrapped window.fetch after page overwrite');
                     }
                 });
@@ -233,8 +224,11 @@
             const proto = XMLHttpRequest.prototype;
             if (proto.open.__xvid) return;
             const origOpen = proto.open;
+            const hookedRequests = new WeakSet();
             proto.open = function () {
-                const url = String(arguments[1] || '');
+                // Reusing an XHR must not attach another listener each time it opens.
+                if (hookedRequests.has(this)) return origOpen.apply(this, arguments);
+                hookedRequests.add(this);
                 this.addEventListener('load', function () {
                     try {
                         if (this.responseType === '' || this.responseType === 'text') handle(this.responseText, 'xhr');
@@ -379,18 +373,16 @@
         return statusRefs(el).map(r => r.id);
     }
 
-    function urlFor(video) {
-        const mid = mediaIdOf(video);
-        const tids = tweetIdNear(video);
-        if (mid && byMedia.has(mid)) return { url: byMedia.get(mid), tweetId: tids[0] || mid, mediaId: mid };
-        const refs = statusRefs(video);
+    function urlFor(video, mid = mediaIdOf(video), refs = statusRefs(video)) {
+        const tid = refs.length ? refs[0].id : undefined;
+        if (mid && byMedia.has(mid)) return { url: byMedia.get(mid), tweetId: tid || mid, mediaId: mid };
         for (const r of refs) {
             if (r.quoted) continue;
             if (byTweet.has(r.id)) return { url: byTweet.get(r.id), tweetId: r.id, mediaId: mid };
         }
         const src = video.currentSrc || video.src || '';
         if (src.startsWith('https://video.twimg.com') && src.includes('.mp4')) {
-            return { url: src, tweetId: tids[0] || mid || String(Date.now()), mediaId: mid };
+            return { url: src, tweetId: tid || mid || String(Date.now()), mediaId: mid };
         }
         return null;
     }
@@ -528,13 +520,11 @@
         return items.length ? items : null;
     }
 
-    async function resolveUrl(video) {
-        const mediaId = mediaIdOf(video);
-        const tweetIds = tweetIdNear(video);
-        console.log('[XVid] No cached URL. mediaId:', mediaId, 'tweetId(s):', tweetIds, 'known media:', [...byMedia.keys()]);
+    async function resolveUrl(video, mediaId = mediaIdOf(video), tweetIds = tweetIdNear(video)) {
+        console.log('[XVid] No cached URL. mediaId:', mediaId, 'tweetId(s):', tweetIds, 'known media:', byMedia.size);
         if (!tweetIds.length && !mediaId) return null;
 
-        const tryIds = tweetIds.length ? tweetIds : [];
+        const tryIds = tweetIds;
         async function runOnIds(fn, label) {
             for (const tid of tryIds) {
                 try {
@@ -648,6 +638,25 @@
         });
     }
 
+    // Video and image buttons share appearance and event isolation; only their layer differs.
+    function makeDownloadButton(kind, host) {
+        if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '⬇';
+        btn.title = 'Download ' + kind;
+        btn.setAttribute(kind === 'video' ? 'data-xvid-vid-btn' : 'data-xvid-img-btn', '1');
+        Object.assign(btn.style, {
+            position: 'absolute', top: '8px', right: '8px', zIndex: kind === 'video' ? 50 : 10000,
+            width: '34px', height: '34px', borderRadius: '9999px', border: 'none',
+            background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: '17px',
+            cursor: 'pointer', pointerEvents: 'auto'
+        });
+        ['pointerdown', 'mousedown', 'mouseup'].forEach(ev =>
+            btn.addEventListener(ev, e => e.stopPropagation(), true));
+        return btn;
+    }
+
     // ---- 5. Button on each video ----
     function addButtons() {
         document.querySelectorAll('video').forEach(video => {
@@ -655,22 +664,8 @@
             if (!host) return;
             // One button per host; X recycles nodes, so key on the host, not on the video.
             if (host.querySelector(':scope > button[data-xvid-vid-btn]')) return;
-            video.dataset.xvid = '1';
-            if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+            const btn = makeDownloadButton('video', host);
 
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = '⬇';
-            btn.title = 'Download video';
-            btn.setAttribute('data-xvid-vid-btn', '1');
-            Object.assign(btn.style, {
-                position: 'absolute', top: '8px', right: '8px', zIndex: 50,
-                width: '34px', height: '34px', borderRadius: '9999px', border: 'none',
-                background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: '17px',
-                cursor: 'pointer', pointerEvents: 'auto'
-            });
-            ['pointerdown', 'mousedown', 'mouseup'].forEach(ev =>
-                btn.addEventListener(ev, e => e.stopPropagation(), true));
             btn.addEventListener('click', e => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -682,11 +677,12 @@
                         // Resolve everything NOW from the video that lives next to this button
                         const cur = (btn.parentElement && btn.parentElement.querySelector('video')) || null;
                         if (!cur) { console.log('[XDL] No video next to button'); flash(btn, '?'); return; }
-                        const tweetIds = tweetIdNear(cur);
+                        const refs = statusRefs(cur);
+                        const tweetIds = refs.map(r => r.id);
                         const mediaId = mediaIdOf(cur);
-                        let info = urlFor(cur);
+                        let info = urlFor(cur, mediaId, refs);
                         console.log('[XDL] click video tweetId(s):', tweetIds, 'mediaId:', mediaId, 'cached:', info ? info.url : null);
-                        if (!info) info = await resolveUrl(cur);
+                        if (!info) info = await resolveUrl(cur, mediaId, tweetIds);
                         if (!info) { console.log('[XDL] unresolved'); flash(btn, '?'); return; }
                         console.log('[XDL] resolved tweetId:', info.tweetId, 'mediaId:', info.mediaId || mediaId, 'url:', info.url);
                         await download(btn, info, cur);
@@ -828,25 +824,10 @@
             const postImgsInHost = [...host.querySelectorAll('img')].filter(isPostImage);
             if (hostBtn && hostBtn.isConnected && postImgsInHost.length <= 1) {
                 imgButtons.set(img, hostBtn);
-                img.dataset.xvidImg = '1';
                 return;
             }
-            img.dataset.xvidImg = '1';
-            if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
 
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = '⬇';
-            btn.title = 'Download image';
-            btn.setAttribute('data-xvid-img-btn', '1');
-            Object.assign(btn.style, {
-                position: 'absolute', top: '8px', right: '8px', zIndex: 10000,
-                width: '34px', height: '34px', borderRadius: '9999px', border: 'none',
-                background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: '17px',
-                cursor: 'pointer', pointerEvents: 'auto'
-            });
-            ['pointerdown', 'mousedown', 'mouseup'].forEach(ev =>
-                btn.addEventListener(ev, e => e.stopPropagation(), true));
+            const btn = makeDownloadButton('image', host);
             btn.addEventListener('click', e => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -866,15 +847,29 @@
         });
     }
 
+    let videoScanTimer = 0;
     let imgScanTimer = 0;
-    function scheduleImageButtons() {
-        clearTimeout(imgScanTimer);
-        imgScanTimer = setTimeout(addImageButtons, 200);
+
+    function scanLater(which) {
+        if (which === 'video') {
+            if (!videoScanTimer) videoScanTimer = setTimeout(() => { videoScanTimer = 0; addButtons(); }, 100);
+        } else if (!imgScanTimer) {
+            imgScanTimer = setTimeout(() => { imgScanTimer = 0; addImageButtons(); }, 200);
+        }
     }
 
     function start() {
-        new MutationObserver(addButtons).observe(document.body, { childList: true, subtree: true });
-        new MutationObserver(scheduleImageButtons).observe(document.body, {
+        // One observer batches feed changes; throttling prevents continuous scrolling from starving scans.
+        new MutationObserver(mutations => {
+            let children = false;
+            let sources = false;
+            for (const m of mutations) {
+                if (m.type === 'childList') { children = true; break; }
+                sources = true;
+            }
+            if (children) scanLater('video');
+            if (children || sources) scanLater('image');
+        }).observe(document.body, {
             childList: true,
             subtree: true,
             attributes: true,
@@ -882,8 +877,7 @@
         });
         addButtons();
         addImageButtons();
-        console.log('[XVid] Loaded v' + VERSION);
-        console.log('[XDL] Loaded v' + VERSION);
+        console.log('[XDL] Loaded v' + VERSION + ' ([XVid])');
     }
     if (document.body) start();
     else document.addEventListener('DOMContentLoaded', start);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         0. Autotask Ticket Due Time 17:30
 // @namespace    violentmonkey
-// @version      1.6
+// @version      1.7
 // @description  Sets only the ticket Due Time to 17:30 (never touches the date)
 // @match        *://*.autotask.net/*
 // @grant        none
@@ -56,7 +56,13 @@
     });
   }
 
-  const obs = new MutationObserver(() => run());
+  // Coalesce bursts of DOM changes; keep polling for values changed without DOM mutations.
+  let pending = false;
+  const obs = new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => { pending = false; run(); }, 200);
+  });
   obs.observe(document.documentElement, { childList: true, subtree: true });
   setInterval(run, 1200);
   run();

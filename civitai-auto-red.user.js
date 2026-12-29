@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Civitai Auto-Redirect to .red
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  Automatically redirects from civitai.com to civitai.red when the "Mature content now lives on civitai.red" screen appears.
 // @author       Ficot184
 // @match        https://civitai.com/*
@@ -41,6 +41,15 @@
         return (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
     }
 
+    // Cheap prechecks avoid forcing layout by reading innerText on every update.
+    // Ignore whitespace so phrases split across block elements still pass.
+    const CONTINUE_COMPACT = /continueoncivitai\.red/i;
+    const INTERSTITIAL_COMPACT = /maturecontentnowlivesoncivitai\.red|thiscontenthasanewhome/i;
+    function mayContain(el, compactRe) {
+        const raw = el.textContent || '';
+        return raw.length > 0 && compactRe.test(raw.replace(/\s+/g, ''));
+    }
+
     function redHrefOf(el) {
         const a = el.tagName === 'A' ? el : el.closest('a');
         if (!a) return null;
@@ -58,14 +67,16 @@
 
         // 1) A visible "Continue on civitai.red" control
         for (const el of candidates) {
-            if (CONTINUE_RE.test(textOf(el)) && isVisible(el)) return el;
+            if (mayContain(el, CONTINUE_COMPACT) && CONTINUE_RE.test(textOf(el)) && isVisible(el)) return el;
         }
 
         // 2) Any visible link to civitai.red, but only if the interstitial text is on the page
-        const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+        const bodyText = document.body && mayContain(document.body, INTERSTITIAL_COMPACT)
+            ? (document.body.innerText || document.body.textContent || '') : '';
         if (INTERSTITIAL_RE.test(bodyText)) {
-            for (const a of document.querySelectorAll('a[href]')) {
-                if (redHrefOf(a) && isVisible(a)) return a;
+            // The first query already contains every anchor with an href.
+            for (const a of candidates) {
+                if (a.matches('a[href]') && redHrefOf(a) && isVisible(a)) return a;
             }
         }
         return null;
@@ -109,6 +120,7 @@
 
     function schedule() {
         if (scheduled) return;
+        if (triggeredFor === location.href) return; // This URL has already been handled.
         scheduled = true;
         requestAnimationFrame(check);
     }

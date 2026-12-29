@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         0. InterConnect Datastore GB + Free %
 // @namespace    violentmonkey
-// @version      1.5
+// @version      1.6
 // @match        https://vcenter01.hosting.interconnect.nl/folder*
 // @grant        none
 // @updateURL    https://raw.githubusercontent.com/Smile953/userscripts/main/interconnect-datastore.user.js
@@ -20,19 +20,22 @@
   function run() {
     document.querySelectorAll('table').forEach(table => {
       const header = table.querySelector('tr');
-      if (!header || header.dataset.vmDone) return;
-      const ths = header.querySelectorAll('th');
-      if (ths.length < 3 || !/capacity/i.test(ths[1].textContent)) return;
-      header.dataset.vmDone = '1';
+      if (!header) return;
+      if (!header.dataset.vmDone) {
+        const ths = header.querySelectorAll('th');
+        if (ths.length < 3 || !/capacity/i.test(ths[1].textContent)) return;
+        header.dataset.vmDone = '1';
 
-      ths[1].textContent = 'Capacity (GB)';
-      ths[2].textContent = 'Free (GB)';
-      const th = document.createElement('th');
-      th.textContent = 'Free %';
-      header.appendChild(th);
+        ths[1].textContent = 'Capacity (GB)';
+        ths[2].textContent = 'Free (GB)';
+        const th = document.createElement('th');
+        th.textContent = 'Free %';
+        header.appendChild(th);
+      }
 
       table.querySelectorAll('tr').forEach((row, i) => {
-        if (i === 0) return;
+        // Rows may arrive after the header; convert each row only once.
+        if (i === 0 || row.dataset.vmDone) return;
         const tds = row.querySelectorAll('td');
         if (tds.length < 3) return;
 
@@ -40,6 +43,7 @@
         const free = parseFloat(tds[2].innerText.replace(/\D/g, ''));
         if (!cap) return;
 
+        row.dataset.vmDone = '1';
         const pct = (free / cap) * 100;
         tds[1].textContent = toGB(cap);
         tds[2].textContent = toGB(free);
@@ -57,5 +61,11 @@
   }
 
   run();
-  new MutationObserver(run).observe(document.body, { childList: true, subtree: true });
+  // Coalesce bursts of changes into one table scan.
+  let pending = false;
+  new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => { pending = false; run(); }, 200);
+  }).observe(document.body, { childList: true, subtree: true });
 })();

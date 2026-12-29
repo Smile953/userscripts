@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.2
+// @version      1.3
 // @description  Makes story text copyable on FurAffinity and Gay Kinky Stories and saves stories as <Title>.docx (Downloads\stories -> E:\Luc-Data\Bonus\Stories\sort) for Narration.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
@@ -269,8 +269,8 @@
   }
 
   // ---------------------------------------------------------------- ZIP reader (for docx/odt sources)
-  async function inflateRaw(u8) {
-    const ds = new DecompressionStream('deflate-raw');
+  async function inflateRaw(u8, format = 'deflate-raw') {
+    const ds = new DecompressionStream(format);
     const stream = new Blob([u8]).stream().pipeThrough(ds);
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
@@ -346,9 +346,14 @@
     if (!xmlBytes) throw new Error('content.xml missing');
     const doc = new DOMParser().parseFromString(new TextDecoder('utf-8').decode(xmlBytes), 'application/xml');
     const out = [];
-    for (const p of doc.getElementsByTagNameNS('*', 'p')) { const c = clean(p.textContent); if (c) out.push(c); }
-    for (const h of doc.getElementsByTagNameNS('*', 'h')) { /* headings are separate elements; handled below if missed */ }
-    if (!out.length) for (const h of doc.getElementsByTagNameNS('*', 'h')) { const c = clean(h.textContent); if (c) out.push(c); }
+    // Preserve ODT paragraphs and headings in their original document order.
+    const walker = doc.createTreeWalker(doc, NodeFilter.SHOW_ELEMENT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.localName === 'p' || n.localName === 'h') {
+        const c = clean(n.textContent);
+        if (c) out.push(c);
+      }
+    }
     return out;
   }
 
@@ -360,7 +365,9 @@
     const stack = [];
     let skip = false;
     let ucSkip = 1;
-    const cp = (b) => new TextDecoder('windows-1252').decode(new Uint8Array([b]));
+    const decoder = new TextDecoder('windows-1252'); // Reuse one decoder for all escaped RTF bytes.
+    const byte = new Uint8Array(1);
+    const cp = (b) => { byte[0] = b; return decoder.decode(byte); };
     const special = { emdash: '\u2014', endash: '\u2013', lquote: '\u2018', rquote: '\u2019', ldblquote: '\u201c', rdblquote: '\u201d', bullet: '\u2022' };
     while (i < s.length) {
       const ch = s[i];
@@ -423,8 +430,7 @@
       re.lastIndex = end;
       if (/\/FlateDecode/.test(dict)) {
         try {
-          const ds = new DecompressionStream('deflate');
-          data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(ds)).arrayBuffer());
+          data = await inflateRaw(data, 'deflate');
         } catch (_) { continue; }
       } else if (/\/Filter/.test(dict)) continue;
       const txt = new TextDecoder('latin1').decode(data);
@@ -776,31 +782,46 @@
     let doc = document;
     let firstPath = location.pathname;
     const seenBack = new Set([location.pathname]);
+    // Keep extracted chapters, not full documents, so preceding chapters are fetched only once.
+    const cache = new Map();
+    const pathOf = href => new URL(href, location.href).pathname;
+    function remember(path, d) {
+      const { paragraphs } = gksParagraphs(d);
+      const nav = gksChapterNav(d);
+      const chapter = {
+        title: gksTitle(d),
+        paragraphs,
+        next: nav && nav.next ? pathOf(nav.next) : null
+      };
+      cache.set(path, chapter);
+      return chapter;
+    }
+
     for (let guard = 0; guard < 300; guard++) {
       const nav = gksChapterNav(doc);
       if (!nav || !nav.prev) break;
-      const p = new URL(nav.prev, location.href).pathname;
+      const p = pathOf(nav.prev);
       if (seenBack.has(p)) break;
       seenBack.add(p);
       firstPath = p;
       btn.textContent = '\u23f3 Finding first chapter\u2026';
       doc = await fetchGksDoc(p);
+      remember(p, doc);
     }
+
     const chapters = [];
     const seen = new Set();
     let path = firstPath;
-    let curDoc = firstPath === location.pathname ? document : doc;
+    if (firstPath === location.pathname) remember(firstPath, document);
     while (path && chapters.length < 300) {
       if (seen.has(path)) break;
       seen.add(path);
-      const d = curDoc || await fetchGksDoc(path);
-      curDoc = null;
-      const { paragraphs } = gksParagraphs(d);
-      chapters.push({ title: gksTitle(d) || ('Chapter ' + (chapters.length + 1)), paragraphs });
+      const chapter = cache.get(path) || remember(path, await fetchGksDoc(path));
+      chapters.push({ title: chapter.title || ('Chapter ' + (chapters.length + 1)), paragraphs: chapter.paragraphs });
+      cache.delete(path);
       btn.textContent = '\u23f3 Chapter ' + chapters.length + '\u2026';
-      log('GKS series chapter', chapters.length, path, 'paragraphs =', paragraphs.length);
-      const nav = gksChapterNav(d);
-      path = nav && nav.next ? new URL(nav.next, location.href).pathname : null;
+      log('GKS series chapter', chapters.length, path, 'paragraphs =', chapter.paragraphs.length);
+      path = chapter.next;
     }
     if (!chapters.length) throw new Error('no chapters found');
     const base = sanitizeFilename(series);
@@ -834,6 +855,7 @@
     return b;
   }
 
+  let lastFALog = '';
   function faShouldShow() {
     if (!/\/view\/\d+/.test(location.pathname)) return false;
     const cat = faCategory();
@@ -841,16 +863,16 @@
     const ext = dl ? extOf(dl) : '';
     const isDoc = /^(txt|rtf|doc|docx|pdf|odt)$/.test(ext);
     const show = /stor/i.test(cat) || isDoc;
-    log('FA category =', JSON.stringify(cat), '| download ext =', ext || '(none)', '| show button =', show);
+    const message = 'FA category = ' + JSON.stringify(cat) + ' | download ext = ' + (ext || '(none)') + ' | show button = ' + show;
+    if (message !== lastFALog) { lastFALog = message; log(message); }
     return show;
   }
 
   function ensureButtons() {
     if (SITE === 'fa') {
       if (document.getElementById(BTN_ID)) return;
-      if (!document.querySelector('.submission-title')) return;
-      if (!faShouldShow()) return;
       const titleEl = document.querySelector('.submission-title');
+      if (!titleEl || !faShouldShow()) return;
       const wrap = document.createElement('div');
       wrap.className = 'storysaver-wrap';
       wrap.appendChild(makeButton(BTN_ID, '\ud83d\udcbe Save story', saveFA));

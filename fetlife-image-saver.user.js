@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. FetLife Image Saver
 // @namespace    http://tampermonkey.net/
-// @version      1.10
+// @version      1.11
 // @description  Save button on each FetLife image (top right, below the 1/2 counter).
 // @author       Community
 // @match        https://fetlife.com/*
@@ -73,7 +73,9 @@
                 console.log('[FLSaver] Saved', name);
                 done('✓');
             },
-            onerror: err => { console.log('[FLSaver] Request failed', err); done('✗'); }
+            onerror: err => { console.log('[FLSaver] Request failed', err); done('✗'); },
+            ontimeout: () => { console.log('[FLSaver] Request timed out'); done('✗'); },
+            onabort: () => { console.log('[FLSaver] Request aborted'); done('✗'); }
         });
     }
 
@@ -116,14 +118,16 @@
     let lastDbg = 0;
     function scan() {
         const imgs = document.querySelectorAll('img');
-        if (Date.now() - lastDbg > 5000) {
+        // Read layout for all images before changing the DOM to avoid repeated reflows.
+        const measured = Array.from(imgs, img => ({ img, rect: img.getBoundingClientRect() }));
+        const debug = Date.now() - lastDbg > 5000;
+        if (debug) {
             lastDbg = Date.now();
             let big = 0;
-            imgs.forEach(i => { const r = i.getBoundingClientRect(); big = Math.max(big, Math.round(r.width) * 10000 + Math.round(r.height)); });
+            measured.forEach(({ rect }) => { big = Math.max(big, Math.round(rect.width) * 10000 + Math.round(rect.height)); });
             console.log('[FLSaver] scan imgs:', imgs.length, 'largest:', Math.floor(big / 10000) + 'x' + (big % 10000), 'buttons:', document.querySelectorAll('.flsaver-btn').length);
         }
-        imgs.forEach(img => {
-            const r = img.getBoundingClientRect();
+        measured.forEach(({ img, rect: r }) => {
             if (r.width < 150 || r.height < 150) return;
             const host = img.parentElement;
             if (!host) return;
@@ -134,10 +138,17 @@
         });
     }
 
+    // A throttle prevents continuous changes from postponing scans indefinitely.
+    let scanTimer = 0;
+    function scheduleScan() {
+        if (scanTimer) return;
+        scanTimer = setTimeout(() => { scanTimer = 0; scan(); }, 200);
+    }
+
     scan();
-    document.addEventListener('load', e => { if (e.target && e.target.tagName === 'IMG') setTimeout(scan, 50); }, true);
-    new MutationObserver(() => { clearTimeout(scan.t); scan.t = setTimeout(scan, 200); })
+    document.addEventListener('load', e => { if (e.target && e.target.tagName === 'IMG') scheduleScan(); }, true);
+    new MutationObserver(scheduleScan)
         .observe(document.documentElement, { childList: true, subtree: true });
     setInterval(scan, 2000);
-    console.log('[FLSaver] Loaded v1.10');
+    console.log('[FLSaver] Loaded v1.11');
 })();
