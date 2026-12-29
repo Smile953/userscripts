@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zz. Story Saver (FurAffinity + GayKinkStories)
 // @namespace    http://tampermonkey.net/
-// @version      1.7
+// @version      1.8
 // @description  Makes story text copyable on FurAffinity and Gay Kinky Stories, saves stories as <Title>.docx, and sorts Gay Kinky Stories search results newest first.
 // @author       Ficot184
 // @match        https://www.furaffinity.net/view/*
@@ -200,6 +200,9 @@
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+  // Shared by generated docx files and patched original docx files.
+  const storyDescription = (author, url) => 'Artist: ' + (author || 'unknown') + '\nURL: ' + (url || location.href);
+
   function wPara(text, style) {
     const pPr = style ? '<w:pPr><w:pStyle w:val="' + style + '"/></w:pPr>' : '';
     return '<w:p>' + pPr + '<w:r><w:t xml:space="preserve">' + xmlEsc(text) + '</w:t></w:r></w:p>';
@@ -254,7 +257,7 @@
       '<dc:title>' + xmlEsc(story.title) + '</dc:title>' +
       '<dc:creator>' + xmlEsc(story.author || '') + '</dc:creator>' +
       // Description (Explorer: Comments/Subject) holds the artist and source URL; kept out of the body so Narration doesn't read it aloud.
-      '<dc:description>' + xmlEsc('Artist: ' + (story.author || 'unknown') + '\nURL: ' + (story.url || location.href)) + '</dc:description>' +
+      '<dc:description>' + xmlEsc(storyDescription(story.author, story.url)) + '</dc:description>' +
       '<cp:lastModifiedBy>' + xmlEsc(story.author || '') + '</cp:lastModifiedBy>' +
       '<dcterms:created xsi:type="dcterms:W3CDTF">' + now + '</dcterms:created>' +
       '<dcterms:modified xsi:type="dcterms:W3CDTF">' + now + '</dcterms:modified>' +
@@ -301,6 +304,7 @@
       p += 46 + nameLen + extraLen + cmtLen;
     }
     return {
+      names: Object.keys(entries),
       has: (n) => !!entries[n],
       async read(n) {
         const e = entries[n];
@@ -642,7 +646,7 @@
     if (!/^(txt|rtf|doc|docx|pdf|odt|html?)$/.test(ext)) return null;
     const r = await gmGet(url, 'arraybuffer');
     const buf = r.response;
-    if (ext === 'docx') return { original: new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), ext };
+    if (ext === 'docx') return { original: new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), buf, ext };
     if (ext === 'txt') return { paragraphs: textToParagraphs(decodeTextBytes(buf)) };
     if (ext === 'rtf') return { paragraphs: rtfToParagraphs(decodeTextBytes(buf)) };
     if (ext === 'odt') return { paragraphs: await odtToParagraphs(buf) };
@@ -660,6 +664,37 @@
     return null;
   }
 
+  // Writes artist + URL into an existing docx's core properties (Explorer: Comments), keeping the document itself untouched.
+  async function addDocxDescription(buf, author) {
+    const zip = await unzipEntries(buf);
+    const dec = new TextDecoder();
+    const desc = '<dc:description>' + xmlEsc(storyDescription(author)) + '</dc:description>';
+    const CORE = 'docProps/core.xml';
+    const files = [];
+    for (const name of zip.names) {
+      if (name.endsWith('/')) continue;
+      files.push({ name, data: await zip.read(name) });
+    }
+    const get = (n) => files.find(f => f.name === n);
+    const core = get(CORE);
+    if (core) {
+      let xml = dec.decode(core.data);
+      if (!/xmlns:dc=/.test(xml)) xml = xml.replace(/<cp:coreProperties\b/, '<cp:coreProperties xmlns:dc="http://purl.org/dc/elements/1.1/"');
+      xml = /<dc:description\b[\s\S]*?(<\/dc:description>|\/>)/.test(xml)
+        ? xml.replace(/<dc:description\b[\s\S]*?(<\/dc:description>|\/>)/, desc)
+        : xml.replace(/<\/cp:coreProperties>/, desc + '</cp:coreProperties>');
+      core.data = xml;
+    } else {
+      files.push({ name: CORE, data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">' + desc + '</cp:coreProperties>' });
+      const ct = get('[Content_Types].xml');
+      if (ct) ct.data = dec.decode(ct.data).replace('</Types>', '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>');
+      const rels = get('_rels/.rels');
+      if (rels) rels.data = dec.decode(rels.data).replace('</Relationships>', '<Relationship Id="rIdStorySaverCore" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>');
+    }
+    log('FA original docx description set');
+    return zipStore(files);
+  }
+
   async function saveFA() {
     const title = faTitle();
     const author = faAuthor();
@@ -672,7 +707,12 @@
       catch (e) { warn('FA attachment fetch failed:', e); }
     }
     if (result && result.original) {
-      await saveBlob(result.original, base + '.' + result.ext);
+      let blob = result.original;
+      if (result.ext === 'docx') {
+        try { blob = await addDocxDescription(result.buf, author); }
+        catch (e) { warn('Could not add description to original docx, saving unchanged:', e); }
+      }
+      await saveBlob(blob, base + '.' + result.ext);
       return 'Saved ' + base + '.' + result.ext + (result.ext === 'docx' ? ' (original)' : ' (original file, could not convert)');
     }
     let paragraphs = result && result.paragraphs && result.paragraphs.length ? result.paragraphs : null;
